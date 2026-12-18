@@ -601,8 +601,10 @@ const Core = (() => {
     return M >= b.start && (!b.end || M <= b.end) && !(b.skip && b.skip[M]);
   }
   const billVal = (b, M) => b.rec ? seriesVal(b, M) : (b.v || 0);
+  const FOOD_RE = /ALIMENTA|MERCADO|SUPERMERC|COMIDA|FEIRA|SACOLAO|HORTIFRUTI|ACOUGUE/;
+  const isFood = b => !!b && (b.food || FOOD_RE.test(norm((b.name || '') + ' ' + (b.category || ''))));
   function cardFood(st, M) {
-    const cats = new Set(st.bills.filter(b => b.food).map(b => b.category));
+    const cats = new Set(st.bills.filter(isFood).map(b => b.category));
     if (!cats.size) cats.add('Alimentação');
     return sum(st.tx.filter(t => t.inv === M && cats.has(t.cat) && t.type === 'var').map(t => t.v));
   }
@@ -616,8 +618,8 @@ const Core = (() => {
     const items = st.bills.filter(b => billActive(b, M)).map(b => {
       const v = billVal(b, M);
       let eff = v, abCard = 0, abVA = 0;
-      if (b.food && left > 0) { abCard = Math.min(eff, left); eff = r2(eff - abCard); left = r2(left - abCard); }
-      if (b.food && vaLeft > 0) { abVA = Math.min(eff, vaLeft); eff = r2(eff - abVA); vaLeft = r2(vaLeft - abVA); }
+      if (isFood(b) && left > 0) { abCard = Math.min(eff, left); eff = r2(eff - abCard); left = r2(left - abCard); }
+      if (isFood(b) && vaLeft > 0) { abVA = Math.min(eff, vaLeft); eff = r2(eff - abVA); vaLeft = r2(vaLeft - abVA); }
       return { b, v, eff, abat: r2(v - eff), abCard: r2(abCard), abVA: r2(abVA), paid: !!(b.paid && b.paid[M]), ov: b.rec && seriesHasOv(b, M), empty: v === 0 };
     });
     const total = sum(items.map(i => i.eff));
@@ -1170,7 +1172,7 @@ const Core = (() => {
     MN, MNL, ym, pYM, addM, diffM, mLabel, mLong, isoDate, lastDay, dateBR, dateShort,
     r2, cents, sum, brl, brlShort, num2, parseMoney, norm, detectInst, parseInstCell, merchantKey, detectCard,
     BUILTIN, DEFAULT_CATS, uid, openInvoice, emptyState, buildFromSeed, ensureInst,
-    seriesVal, seriesSetFrom, seriesHasOv, income, billActive, billVal, cardFood, porFora,
+    seriesVal, seriesSetFrom, seriesHasOv, isFood, income, billActive, billVal, cardFood, porFora,
     fixedActive, instN, instActive, instEnd, realMonths, ritmoVar, card, cardScenario, month, projection, annual,
     instCommitted, reserveSim, categorize, matchFixed, learnRule, parseDate, parseRows, parseCSV, parseText,
     INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
@@ -1307,6 +1309,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     if (!out.va || !Array.isArray(out.va.values)) out.va = C.emptyState().va;
     out.va.ov = out.va.ov || {}; out.va.rec = out.va.rec || {};
     if (!Array.isArray(out.vaTx)) out.vaTx = [];
+    if (!out.settings.vaFix) { out.settings.vaCobre = true; out.settings.vaFix = 1; }
     const bi = C.emptyState().inv;
     out.inv = Object.assign(bi, out.inv || {});
     out.inv.plan = Object.assign(C.emptyState().inv.plan, (s.inv || {}).plan || {});
@@ -1523,7 +1526,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       const lib = sumv(ending.map(x => x.i.v));
       A.push({ ic: 'layers', col: 'var(--green-ui)', t: `${plural(ending.length, 'parcela termina', 'parcelas terminam')} em ${C.mLabel(M)}`, s: `${ending.slice(0, 3).map(x => x.i.desc).join(', ')}${ending.length > 3 ? ' e mais ' + (ending.length - 3) : ''} — libera ${C.brl(lib)}/mês a partir de ${C.mLabel(C.addM(M, 1))}.` });
     }
-    const food = C.cardFood(st, M), foodBill = st.bills.find(b => b.food && C.billActive(b, M));
+    const food = C.cardFood(st, M), foodBill = st.bills.find(b => C.isFood(b) && C.billActive(b, M));
     if (food > 0 && foodBill) {
       const on = !!st.settings.abaterAlim;
       A.push({ ic: 'food', col: on ? 'var(--green-ui)' : 'var(--purple)', t: on ? `Abatendo ${C.brl(food)} da verba de alimentação` : `Dupla contagem? ${C.brl(food)} em alimentação no cartão`, s: on ? `A verba de ${C.brl(C.billVal(foodBill, M))} por fora considera só ${C.brl(Math.max(0, C.billVal(foodBill, M) - food))} neste mês.` : `Esses gastos podem já estar dentro da verba de ${C.brl(C.billVal(foodBill, M))} por fora.`, toggle: true });
@@ -1587,6 +1590,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         ${inc.total > 0 ? `<div class="label">Saldo livre ${c.hasReal ? 'projetado' : 'estimado'}</div>
         <div class="big ${m.saldo >= 0 ? 'pos' : 'neg'}">${money(m.saldo)}</div>
         <div class="meta">Entradas ${money(inc.total)} − Cartão ${money(m.cardV)} − Por fora ${money(pf.total)}${pf.abVA ? ` <span class="muted">(VA cobriu ${money(pf.abVA)} da alimentação)</span>` : ''}</div>
+        ${inc.va > 0 && !pf.abVA ? `<div class="banner">O VA de ${money(inc.va)} não está abatendo nenhuma conta. <button class="link" data-act="goto" data-arg="porfora">Ver em Por fora</button></div>` : ''}
         ${st.inv.plan.monthly > 0 ? `<div class="meta">Após o aporte planejado de ${money(st.inv.plan.monthly)}: <b class="money ${m.saldo - st.inv.plan.monthly >= 0 ? 'pos' : 'neg'}">${C.brl(m.saldo - st.inv.plan.monthly)}</b></div>` : ''}` : `<div class="label">Despesas ${c.hasReal ? 'projetadas' : 'estimadas'} do mês</div>
         <div class="big">${money(m.desp)}</div>
         <div class="meta">Cartão ${money(m.cardV)} + por fora ${money(pf.total)}. <button class="link" data-act="goto" data-arg="entradas">Informe o salário</button> para ver o saldo livre.</div>`}
@@ -1686,7 +1690,7 @@ if (typeof module !== 'undefined') module.exports = Core;
 
   function vaSection(M, pf, food) {
     const list = (st.vaTx || []).filter(x => x.m === M).sort((a, b) => a.d < b.d ? 1 : -1);
-    const fb = pf.items.find(i => i.b.food);
+    const fb = pf.items.find(i => C.isFood(i.b));
     const verba = fb ? fb.v : 0, bolso = fb ? fb.eff : 0;
     const on = st.settings.vaCobre !== false;
     const msg = !pf.vaCredit ? 'Informe o valor do VA em Entradas para ele abater a alimentação.'
@@ -1821,7 +1825,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   VIEWS.porfora = () => {
     const M = ui.M, pf = C.porFora(st, M);
     const food = C.cardFood(st, M);
-    const hasFood = st.bills.some(b => b.food && C.billActive(b, M));
+    const hasFood = st.bills.some(b => C.isFood(b) && C.billActive(b, M));
     return `
       <h1 class="large-title">Gastos por fora</h1>
       <p class="subtitle">Contas fora do cartão · ${C.mLabel(M)}</p>
@@ -1837,7 +1841,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="section-h">Contas de ${C.mLabel(M)}<button data-act="bill-add">${'Adicionar'}</button></div>
       <div class="group">${pf.items.length ? pf.items.map(i => {
         const b = i.b;
-        const badges = [!b.rec ? '<span class="badge b-purple">só este mês</span>' : '', i.ov ? '<span class="badge b-blue">ajustado no mês</span>' : '', b.variable && !i.ov ? '<span class="badge">média</span>' : '', i.empty ? '<span class="badge b-orange">preencher</span>' : '', b.food ? '<span class="badge b-green">verba</span>' : ''].join('');
+        const badges = [!b.rec ? '<span class="badge b-purple">só este mês</span>' : '', i.ov ? '<span class="badge b-blue">ajustado no mês</span>' : '', b.variable && !i.ov ? '<span class="badge">média</span>' : '', i.empty ? '<span class="badge b-orange">preencher</span>' : '', C.isFood(b) ? '<span class="badge b-green">VA paga</span>' : ''].join('');
         return `<div class="row tap" data-act="bill-edit" data-arg="${b.id}"><button class="check ${i.paid ? 'on' : ''}" data-act="bill-paid" data-arg="${b.id}" aria-label="Marcar como pago">${ic('check')}</button><div class="main"><div class="t">${esc(b.name)}</div><div class="s ${i.abat ? 'wrap' : ''}">${i.abat ? `Do bolso${i.abVA ? ' · VA <span class="money">' + C.brl(i.abVA) + '</span>' : ''}${i.abCard ? ' · cartão <span class="money">' + C.brl(i.abCard) + '</span>' : ''}` : esc(b.category) + (b.note ? ' · ' + esc(b.note) : '')}</div>${badges ? `<div style="margin:4px 0 0 -4px">${badges}</div>` : ''}</div><div class="v"><span class="money ${i.empty ? 'warnc' : ''}">${C.brl(i.eff)}</span>${i.abat ? `<small class="money">de ${C.brl(i.v)}</small>` : ''}</div></div>`;
       }).join('') : '<div class="empty">Nenhuma conta neste mês.</div>'}</div>
       <p class="foot">Toque no círculo para marcar como pago. Toque na conta para editar: valor “só neste mês” (luz, água) ou “daqui pra frente”.</p>
@@ -2513,7 +2517,8 @@ if (typeof module !== 'undefined') module.exports = Core;
         { k: 'name', label: 'Nome', value: b ? b.name : '', ph: 'Ex.: Água' },
         { k: 'category', type: 'select', label: 'Categoria', options: catOptions(b ? b.category : 'Contas de consumo') },
         { k: 'v', label: 'Valor em ' + C.mLabel(M, true), money: true, value: cur, ph: '0,00' },
-        { k: 'rec', type: 'seg', value: isRec ? '1' : '0', options: [['1', 'Recorrente'], ['0', 'Só este mês (pontual)']] }
+        { k: 'rec', type: 'seg', value: isRec ? '1' : '0', options: [['1', 'Recorrente'], ['0', 'Só este mês (pontual)']] },
+        { k: 'food', type: 'switch', label: 'Paga com o VA (alimentação)', value: b ? C.isFood(b) : false }
       ])}</div>
       <div id="rec-opts" ${isRec ? '' : 'style="display:none"'}>
         ${b && b.rec ? `<div class="section-h">Ao mudar o valor</div><div class="group">${fieldsHTML([{ k: 'scope', type: 'seg', value: C.seriesHasOv(b, M) || b.variable ? 'mes' : 'diante', options: [['mes', 'Só neste mês'], ['diante', 'Daqui pra frente']] }])}</div>` : ''}
@@ -2521,8 +2526,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div class="group">${fieldsHTML([
           { k: 'start', label: 'Início', type: 'month', value: b && b.rec ? b.start : M },
           { k: 'end', label: 'Fim (opcional)', type: 'month', value: b && b.rec ? (b.end || '') : '' },
-          { k: 'variable', type: 'switch', label: 'Valor varia (média)', value: b ? b.variable : false },
-          { k: 'food', type: 'switch', label: 'É a verba de alimentação', value: b ? b.food : false }
+          { k: 'variable', type: 'switch', label: 'Valor varia (média)', value: b ? b.variable : false }
         ])}</div>
       </div>
       <div class="group" style="margin-top:12px">${fieldsHTML([{ k: 'note', label: 'Observação', value: b ? b.note : '', ph: 'opcional' }])}</div>
@@ -2546,17 +2550,17 @@ if (typeof module !== 'undefined') module.exports = Core;
         if (!name) { toast('Informe o nome', 'err'); return false; }
         if (v == null || v < 0) { toast('Valor inválido', 'err'); return false; }
         const rec = val(sh, 'rec') === '1';
-        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim() };
+        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim(), food: !!val(sh, 'food') };
         if (!rec) {
           if (b && b.rec) { // converte em pontual para este mês: pula o mês e cria pontual
             b.skip = b.skip || {}; b.skip[M] = true;
-            st.bills.push(Object.assign({ id: C.uid(), rec: false, m: M, v, paid: {}, food: false, variable: false, needsFill: false }, common));
+            st.bills.push(Object.assign({ id: C.uid(), rec: false, m: M, v, paid: {}, variable: false, needsFill: false }, common));
           } else if (b) Object.assign(b, common, { v, m: b.m || M });
           else st.bills.push(Object.assign({ id: C.uid(), rec: false, m: M, v, paid: {} }, common));
           commit('Conta salva'); return;
         }
         const start = val(sh, 'start') || M, end = val(sh, 'end') || null;
-        const flags = { variable: val(sh, 'variable'), food: val(sh, 'food') };
+        const flags = { variable: val(sh, 'variable') };
         if (b && b.rec) {
           Object.assign(b, common, flags, { start, end });
           if (v !== cur || (val(sh, 'scope') === 'diante' && C.seriesHasOv(b, M))) {
