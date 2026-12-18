@@ -611,7 +611,7 @@ const Core = (() => {
     const vaCredit = st.va ? seriesVal(st.va, M) : 0;
     const vaSpent = sum((st.vaTx || []).filter(x => x.m === M).map(x => x.v));
     const vaHasTx = vaSpent > 0;
-    const vaAvail = st.settings.vaCobre !== false ? (vaHasTx ? vaSpent : vaCredit) : 0;
+    const vaAvail = st.settings.vaCobre !== false ? vaCredit : 0;
     let left = food, vaLeft = vaAvail;
     const items = st.bills.filter(b => billActive(b, M)).map(b => {
       const v = billVal(b, M);
@@ -1548,8 +1548,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     }
     if (inc.total > 0 && m.saldo < 0) A.push({ ic: 'alert', col: 'var(--red)', t: `Saldo negativo projetado: ${C.brl(m.saldo)}`, s: 'As despesas do mês superam as entradas previstas.' });
     if (!inc.va && foodBill) A.push({ ic: 'food', col: 'var(--orange)', t: 'Vale-alimentação não informado', s: 'Informe o valor mensal em Entradas: ele abate a verba de alimentação por fora.', act: [['Informar', 'goto', 'entradas']] });
-    if (pf.vaHasTx && pf.vaSaldo < 0) A.push({ ic: 'food', col: 'var(--orange)', t: `Gastos no VA passaram o crédito do mês`, s: `Gasto ${C.brl(pf.vaSpent)} para um crédito de ${C.brl(pf.vaCredit)} (diferença ${C.brl(-pf.vaSaldo)}). Se usou saldo de meses anteriores, tudo certo.` });
-    if (!pf.vaHasTx && pf.vaSobra > 0) A.push({ ic: 'food', col: 'var(--teal)', t: `Sobra de VA: ${C.brl(pf.vaSobra)}`, s: 'O VA do mês é maior que a verba de alimentação; o excedente não vira dinheiro livre.' });
+    if (pf.vaSobra > 0) A.push({ ic: 'food', col: 'var(--teal)', t: `Sobra de VA: ${C.brl(pf.vaSobra)}`, s: 'O VA do mês é maior que a verba de alimentação; o excedente não vira dinheiro livre.' });
     const P = st.inv.plan;
     if (P.monthly > 0 && inc.total > 0 && m.saldo < P.monthly) A.push({ ic: 'piggy', col: 'var(--orange)', t: 'Aporte planejado maior que a sobra', s: `Sobra projetada ${C.brl(m.saldo)} para um plano de ${C.brl(P.monthly)}/mês.` });
     st.inv.assets.filter(a => a.due).forEach(a => { const d = daysTo(new Date(a.due + 'T12:00:00')); if (d >= 0 && d <= 60) A.push({ ic: 'cal', col: 'var(--indigo)', t: `${a.name} vence em ${d} dias`, s: `${C.dateBR(a.due)} · ${C.brl(a.value)}. Planeje o reinvestimento.` }); });
@@ -1687,19 +1686,29 @@ if (typeof module !== 'undefined') module.exports = Core;
 
   function vaSection(M, pf, food) {
     const list = (st.vaTx || []).filter(x => x.m === M).sort((a, b) => a.d < b.d ? 1 : -1);
-    const cr = pf.vaCredit, sp = pf.vaSpent;
-    return `<div class="section-h">Vale-alimentação em ${C.mLabel(M)}<button data-act="vatx-add">Lançar gasto</button></div>
+    const fb = pf.items.find(i => i.b.food);
+    const verba = fb ? fb.v : 0, bolso = fb ? fb.eff : 0;
+    const on = st.settings.vaCobre !== false;
+    const msg = !pf.vaCredit ? 'Informe o valor do VA em Entradas para ele abater a alimentação.'
+      : !on ? 'O VA não está abatendo a alimentação (chave desligada abaixo).'
+      : pf.vaSobra > 0 ? `O VA cobre toda a verba de alimentação e ainda sobram <span class="money">${C.brl(pf.vaSobra)}</span> no cartão-benefício.`
+      : `O VA cobre <span class="money">${C.brl(pf.abVA)}</span> da alimentação. Só <b class="money">${C.brl(bolso)}</b> sai do salário (o que você completa em dinheiro).`;
+    return `<div class="section-h">Alimentação em ${C.mLabel(M)}</div>
       <div class="card">
-        <div class="stat3"><div><span>Creditado</span><b class="money">${C.brl(cr)}</b></div><div><span>Gasto no VA</span><b class="money">${C.brl(sp)}</b></div><div><span>Saldo</span><b class="money ${pf.vaSaldo < 0 ? 'neg' : ''}">${C.brl(pf.vaSaldo)}</b></div></div>
-        <div class="meter"><i style="width:${cr ? Math.min(100, sp / cr * 100) : (sp ? 100 : 0)}%;background:var(--orange)"></i></div>
-        <p class="note" style="margin:8px 0 0">${st.settings.vaCobre === false ? 'O VA não está abatendo a verba (veja a chave abaixo).' : pf.vaHasTx ? `Abatendo da verba de alimentação o que foi <b>gasto no VA</b>: <span class="money">${C.brl(sp)}</span>.` : `Sem gastos lançados neste mês: abatendo o <b>valor creditado</b> como estimativa (<span class="money">${C.brl(cr)}</span>). Ao lançar o primeiro gasto, passa a abater só o que foi gasto.`}</p>
-        <div class="btn-row nowrap"><button class="btn tinted" data-act="vatx-add">${ic('plus')}Gasto no VA</button><button class="btn gray" data-act="va-paste">${ic('doc')}Colar extrato</button></div>
+        <div class="stat3"><div><span>Verba total</span><b class="money">${C.brl(verba)}</b></div><div><span>VA cobre</span><b class="money pos">${C.brl(pf.abVA)}</b></div><div><span>Do bolso</span><b class="money">${C.brl(bolso)}</b></div></div>
+        <div class="meter"><i style="width:${verba ? Math.min(100, pf.abVA / verba * 100) : 0}%;background:var(--green-ui)"></i></div>
+        <p class="note" style="margin:8px 0 0">${msg} Para mudar o total gasto com comida no mês, toque na conta <b>Alimentação</b> abaixo (use “só neste mês”).</p>
       </div>
-      ${list.length ? `<div class="group" style="margin-top:12px">${list.map(x => `<button class="row" data-act="vatx-edit" data-arg="${x.id}"><div class="main"><div class="t">${esc(x.desc || 'Gasto no VA')}</div><div class="s">${C.dateBR(x.d)}</div></div><div class="v money">${C.brl(x.v)}</div>${ic('chevR', 'chev')}</button>`).join('')}</div>` : ''}
       <div class="group" style="margin-top:12px">
-        <div class="row"><div class="main"><div class="t">VA abate a verba de alimentação</div><div class="s wrap">Desligue se a verba de alimentação já for só a parte paga em dinheiro.</div></div><label class="switch"><input type="checkbox" data-act="toggle-vacobre" ${st.settings.vaCobre !== false ? 'checked' : ''}><i></i></label></div>
-        <div class="row"><div class="main"><div class="t">Abater alimentação do cartão</div><div class="s wrap">Desconta também o que passou no cartão nesta fatura (<span class="money">${C.brl(food)}</span>), evitando dupla contagem.</div></div><label class="switch"><input type="checkbox" data-act="toggle-abater" ${st.settings.abaterAlim ? 'checked' : ''}><i></i></label></div>
-      </div>`;
+        <div class="row"><div class="main"><div class="t">VA abate a alimentação</div><div class="s wrap">Desligue só se a verba de alimentação já for apenas a parte paga em dinheiro.</div></div><label class="switch"><input type="checkbox" data-act="toggle-vacobre" ${on ? 'checked' : ''}><i></i></label></div>
+        <div class="row"><div class="main"><div class="t">Abater alimentação do cartão</div><div class="s wrap">Desconta também o que passou no cartão nesta fatura (<span class="money">${C.brl(food)}</span>), se essas compras fazem parte da mesma verba.</div></div><label class="switch"><input type="checkbox" data-act="toggle-abater" ${st.settings.abaterAlim ? 'checked' : ''}><i></i></label></div>
+      </div>
+      <details class="card" style="margin-top:12px" ${list.length ? 'open' : ''}><summary>Saldo do cartão VA (opcional) ${ic('chevR')}</summary>
+        <p class="note" style="margin:8px 0 10px">Só para acompanhar quanto ainda tem no cartão-benefício. Não muda nenhum total do app.</p>
+        <div class="stat3"><div><span>Creditado</span><b class="money">${C.brl(pf.vaCredit)}</b></div><div><span>Gasto</span><b class="money">${C.brl(pf.vaSpent)}</b></div><div><span>Saldo</span><b class="money">${C.brl(pf.vaSaldo)}</b></div></div>
+        <div class="btn-row nowrap"><button class="btn tinted" data-act="vatx-add">${ic('plus')}Gasto no VA</button><button class="btn gray" data-act="va-paste">${ic('doc')}Colar extrato</button></div>
+        ${list.length ? `<div class="group" style="margin-top:12px;box-shadow:none;background:var(--card2)">${list.map(x => `<button class="row" style="background:transparent" data-act="vatx-edit" data-arg="${x.id}"><div class="main"><div class="t">${esc(x.desc || 'Gasto no VA')}</div><div class="s">${C.dateBR(x.d)}</div></div><div class="v money">${C.brl(x.v)}</div>${ic('chevR', 'chev')}</button>`).join('')}</div>` : ''}
+      </details>`;
   }
   function editVaTx(id) {
     const x = id ? st.vaTx.find(y => y.id === id) : { d: C.isoDate(new Date()), desc: '', v: '', m: null };
@@ -1711,7 +1720,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         { k: 'desc', label: 'Onde', value: x.desc, ph: 'Ex.: Mercado' },
         { k: 'd', label: 'Data', type: 'date', value: x.d },
         { k: 'm', label: 'Mês no app', type: 'month', value: x.m || ui.M }
-      ])}</div><p class="foot">“Mês no app” é o mês em que o gasto abate a verba de alimentação. Por padrão segue o mês que você está vendo.</p>
+      ])}</div><p class="foot">Serve só para acompanhar o saldo do cartão VA; não altera os totais.</p>
       ${id ? `<div class="btn-row"><button class="btn danger block" data-x2="del">${ic('trash')}Excluir gasto</button></div>` : ''}`,
       onMount: (sh, close) => {
         setTimeout(() => { const i = sh.querySelector('[name=v]'); if (i && !id) i.focus(); }, 350);
@@ -1780,7 +1789,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div class="row ind"><span class="av" style="background:${inc.vaRec ? '#28A745' : '#8E8E93'}">${ic(inc.vaRec ? 'check' : 'clock')}</span><div class="main"><div class="t">Creditado em ${C.mLabel(M)}</div></div><label class="switch"><input type="checkbox" data-act="va-rec" ${inc.vaRec ? 'checked' : ''}><i></i></label></div>
         ${inc.vaOv ? `<button class="row" data-act="va-clear"><div class="main"><div class="t tintc">Voltar ao valor base neste mês</div></div></button>` : ''}
       </div>
-      <p class="foot">O VA não entra como dinheiro livre: ${st.settings.vaCobre !== false ? 'ele abate a verba de Alimentação em Gastos por fora: pelos gastos que você lançar no VA ou, sem lançamentos no mês, pelo valor creditado.' : 'hoje ele está separado da verba de alimentação — ligue “VA cobre a alimentação” em Gastos por fora se quiser abater.'}</p>
+      <p class="foot">O VA não entra como dinheiro livre: ${st.settings.vaCobre !== false ? 'o crédito dele abate a verba de Alimentação em Gastos por fora. Só a diferença (o que você completa em dinheiro) sai do salário.' : 'hoje ele está separado da verba de alimentação — ligue “VA cobre a alimentação” em Gastos por fora se quiser abater.'}</p>
       <div class="section-h">Adicionar entrada extra</div>
       <div class="quick">${QUICK.map(([k, l]) => `<button data-act="extra-add" data-arg="${esc(k)}"><span class="qi" style="background:${EXTRA_TYPES[k].col}">${ic(EXTRA_TYPES[k].i)}</span>${esc(l)}</button>`).join('')}</div>
       <div class="section-h">${ui.yearExtras ? 'Extras de ' + M.slice(0, 4) : 'Extras em ' + C.mLabel(M)}<button data-act="extras-year">${ui.yearExtras ? 'Só este mês' : 'Ver o ano'}</button></div>
@@ -1821,7 +1830,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div class="big">${money(pf.total)}</div>
         <div class="meta">Pagos ${money(pf.paid)} · pendentes ${money(pf.pend)}</div>
         <div class="meter"><i style="width:${pf.total ? Math.min(100, pf.paid / pf.total * 100) : 0}%;background:var(--green-ui)"></i></div>
-        ${pf.abCard || pf.abVA || pf.vaSobra ? `<div class="chips-row">${pf.abVA ? `<span class="pill ok">${ic('food')}${pf.vaHasTx ? 'Gasto no VA abatido' : 'VA cobre (estim.)'} <span class="money">${C.brl(pf.abVA)}</span></span>` : ''}${pf.abCard ? `<span class="pill ok">${ic('card')}Cartão abateu <span class="money">${C.brl(pf.abCard)}</span></span>` : ''}${!pf.vaHasTx && pf.vaSobra ? `<span class="pill warn">${ic('info')}Sobra de VA <span class="money">${C.brl(pf.vaSobra)}</span></span>` : ''}</div>` : ''}
+        ${pf.abCard || pf.abVA || pf.vaSobra ? `<div class="chips-row">${pf.abVA ? `<span class="pill ok">${ic('food')}VA cobre <span class="money">${C.brl(pf.abVA)}</span></span>` : ''}${pf.abCard ? `<span class="pill ok">${ic('card')}Cartão abateu <span class="money">${C.brl(pf.abCard)}</span></span>` : ''}${pf.vaSobra ? `<span class="pill warn">${ic('info')}Sobra de VA <span class="money">${C.brl(pf.vaSobra)}</span></span>` : ''}</div>` : ''}
         ${pf.bruto !== pf.total ? `<p class="note" style="margin:8px 0 0">Valor cheio das contas: <span class="money">${C.brl(pf.bruto)}</span>. O total acima é o que sai do seu bolso.</p>` : ''}
       </div>
       ${hasFood ? vaSection(M, pf, food) : ''}
