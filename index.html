@@ -1773,8 +1773,8 @@ if (typeof module !== 'undefined') module.exports = Core;
   }
 
   /* ======================= RENDER ======================= */
-  const TABS = [['resumo', 'Início', 'home'], ['fatura', 'Fatura', 'card'], ['sonhos', 'Sonhos', 'gauge'], ['invest', 'Investir', 'piggy'], ['mais', 'Mais', 'grid']];
-  const TAB_OF = { importar: 'fatura', entradas: 'mais', porfora: 'mais', projecoes: 'mais' };
+  const TABS = [['resumo', 'Início', 'home'], ['entradas', 'Entradas', 'inbox'], ['fatura', 'Fatura', 'card'], ['sonhos', 'Sonhos', 'gauge'], ['invest', 'Investir', 'piggy'], ['mais', 'Mais', 'grid']];
+  const TAB_OF = { importar: 'fatura', porfora: 'mais', projecoes: 'mais' };
   function render() {
     applyTheme();
     const M = ui.M, stt = monthStatus(M);
