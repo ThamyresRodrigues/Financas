@@ -568,6 +568,15 @@ html[data-theme="dark"] .stepper button{color:var(--tint)}
 .date-wrap .date-ph{position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--tint);font-weight:600;font-size:16px;pointer-events:none}
 .date-wrap.has .date-ph{display:none}
 .date-wrap:not(.has) input{color:transparent}
+.seg.seg5 button{padding:0 3px;font-size:13px;letter-spacing:-.1px}
+.cat-row{align-items:center}
+.cat-row.nt{cursor:default}
+.cat-row .cdot{width:12px;height:12px;border-radius:4px;flex:none;margin:0 4px 0 2px}
+.cat-row .main{flex:1;min-width:0}
+.cat-row .cbar{height:6px;border-radius:4px;background:var(--fill);margin-top:6px;overflow:hidden}
+.cat-row .cbar i{display:block;height:100%;border-radius:4px}
+.cat-row .v{display:flex;flex-direction:column;align-items:flex-end;gap:1px}
+.cat-row .v small{font-size:12px;color:var(--text2)}
 .ic14{width:14px;height:14px;vertical-align:-2px;margin-right:2px}
 .lbl-ic{width:17px;height:17px;vertical-align:-3px;margin-right:6px;color:#E5484D}
 .due-chip{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding:1px 7px;border-radius:9px;background:rgba(229,72,77,.12);color:#E5484D;font-size:12px;font-weight:650;vertical-align:2px}
@@ -1913,7 +1922,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   const LS = 'finapp.v2';
   const APP_VERSION = '2.1';
   let st, storageOK = true;
-  const ui = { tab: 'resumo', M: null, ftab: 'lanc', f: { q: '', type: 'all', card: 'all', cat: 'all', tag: 'all' }, imp: null, impInv: null, impCard: '', yearExtras: false, annualYear: null, projMode: 'desp', sim: null };
+  const ui = { tab: 'resumo', M: null, ftab: 'cat', f: { q: '', type: 'all', card: 'all', cat: 'all', tag: 'all' }, imp: null, impInv: null, impCard: '', yearExtras: false, annualYear: null, projMode: 'desp', sim: null };
   const charts = {};
 
   /* ---------- utilidades ---------- */
@@ -2721,9 +2730,10 @@ if (typeof module !== 'undefined') module.exports = Core;
       lim = `<div class="meter"><i style="width:${Math.min(100, used / L * 100)}%;background:${used / L > .7 ? 'var(--red)' : 'var(--s1)'}"></i></div><div class="meter-legend"><span>Limite usado (estim.) <span class="money">${C.brl(used)}</span></span><span>Disp. <span class="money">${C.brl(L - used)}</span></span></div>`;
     }
     const diffBanner = c.hasReal && c.off != null && Math.abs(c.adj) >= 0.01 ? `<div class="banner">Itens somam ${C.brl(c.items)} e o subtotal oficial é ${C.brl(c.off)} (diferença ${C.brl(Math.abs(c.adj))}). Confira ao importar o .xlsx oficial.</div>` : '';
-    const tabs = [['lanc', 'Lançamentos'], ['parc', 'Parcelas'], ['fixos', 'Fixos'], ['sim', 'Simular']];
+    const tabs = [['cat', 'Categorias'], ['lanc', 'Compras'], ['parc', 'Parcelas'], ['fixos', 'Fixos'], ['sim', 'Simular']];
     let body = '';
-    if (ui.ftab === 'lanc') body = fLanc(M, c);
+    if (ui.ftab === 'cat') body = fCat(M, c);
+    else if (ui.ftab === 'lanc') body = fLanc(M, c);
     else if (ui.ftab === 'parc') body = fParc(M, c);
     else if (ui.ftab === 'fixos') body = fFixos(M, c);
     else body = fSim(M);
@@ -2732,9 +2742,8 @@ if (typeof module !== 'undefined') module.exports = Core;
     return `
       <h1 class="large-title">Fatura</h1>
       <p class="subtitle">${esc(S0.cardName || 'Cartão de crédito')} · fecha ${ddmm(close)} · vence ${ddmm(due)}</p>
-      <div class="card hero">${heroInner}${cmp}${lim}${diffBanner}</div>
-      <button class="btn tinted block" data-act="goto" data-arg="importar" style="margin-top:12px">${ic('import')}Importar fatura do mês</button>
-      <div style="margin:12px 0 10px" class="seg" role="tablist">${tabs.map(([k, l]) => `<button class="${ui.ftab === k ? 'on' : ''}" data-act="ftab" data-arg="${k}">${l}</button>`).join('')}</div>
+      <div class="card hero">${heroInner}${cmp}${lim}${diffBanner}<div class="chips-row"><button class="pill" data-act="goto" data-arg="importar">${ic('import')}Importar fatura do mês</button></div></div>
+      <div style="margin:12px 0 10px" class="seg seg5" role="tablist" id="ftabs">${tabs.map(([k, l]) => `<button class="${ui.ftab === k ? 'on' : ''}" data-act="ftab" data-arg="${k}">${l}</button>`).join('')}</div>
       ${body}
       ${hasRates ? `<details class="card" style="margin-top:16px"><summary>Encargos de referência ${ic('chevR')}</summary><div style="margin-top:8px">
         ${r.rotativo != null ? `<div class="kv"><span>Rotativo</span><span>${C.num2(r.rotativo)}% a.m.${r.rotativoAA != null ? ' (' + C.num2(r.rotativoAA) + '% a.a.)' : ''}</span></div>` : ''}
@@ -2752,6 +2761,27 @@ if (typeof module !== 'undefined') module.exports = Core;
         <p class="note" style="margin-top:8px">Só para comparação — não entra na projeção.</p></div></details>` : ''}`;
   };
 
+  // gastos da fatura por categoria (lançados + previstos até o fechamento)
+  function fCat(M, c) {
+    const map = {};
+    const add = (k, v, prev) => { if (!v) return; const o = map[k] || (map[k] = { v: 0, n: 0, prev: 0 }); o.v = C.r2(o.v + v); o.n++; if (prev) o.prev = C.r2(o.prev + v); };
+    if (c.hasReal) {
+      c.txs.forEach(t => add(t.cat || 'Outros', t.v)); if (c.adj > 0) add('A conciliar', c.adj);
+      c.pendFixed.forEach(x => add(x.f.category, x.f.amount, true)); c.pendInst.forEach(x => add(x.i.category, x.i.v, true));
+    } else {
+      c.fx.forEach(x => add(x.f.category, x.f.amount, true)); c.ins.forEach(x => add(x.i.category, x.i.v, true)); add('Variável (teto)', st.settings.varCeiling, true);
+    }
+    const arr = Object.entries(map).filter(([, o]) => o.v > 0).sort((a, b) => b[1].v - a[1].v);
+    const total = sumv(arr.map(([, o]) => o.v)), max = arr.length ? arr[0][1].v : 1;
+    if (!arr.length) return `<div class="group"><div class="empty">Nenhum gasto nesta fatura ainda.<br>Importe a fatura para ver por categoria.</div></div>`;
+    const col = i => i < 8 ? S(i + 1) : css('--sgray');
+    return `<p class="foot" style="margin:0 4px 8px">${plural(arr.length, 'categoria', 'categorias')} · <b class="money">${C.brl(total)}</b>${c.hasReal ? '' : ' · projeção'}</p>
+      <div class="group">${arr.map(([k, o], i) => {
+        const can = st.settings.categories.includes(k);
+        return `<button class="row cat-row ${can ? '' : 'nt'}" ${can ? `data-act="f-cat-go" data-arg="${esc(k)}"` : ''}><span class="cdot" style="background:${col(i)}"></span><div class="main"><div class="t">${esc(k)}</div><div class="s">${c.hasReal ? plural(o.n, 'compra', 'compras') : 'previsto'}${c.hasReal && o.prev ? ' · ' + C.brl(o.prev) + ' previstos' : ''}</div><div class="cbar"><i style="width:${Math.max(3, o.v / max * 100)}%;background:${col(i)}"></i></div></div><div class="v"><span class="money">${C.brl(o.v)}</span><small>${pct0(total ? o.v / total : 0)}</small></div>${can ? ic('chevR', 'chev') : ''}</button>`;
+      }).join('')}</div>
+      <p class="foot">Toque numa categoria para ver as compras dela. Para mudar a categoria de uma compra, toque nela em Compras.</p>`;
+  }
   function filteredTx(M) {
     const f = ui.f, q = C.norm(f.q);
     return st.tx.filter(t => t.inv === M)
@@ -5216,7 +5246,8 @@ if (typeof module !== 'undefined') module.exports = Core;
       }
       case 'due-card': ui.M = arg; ui.tab = 'fatura'; render(); window.scrollTo(0, 0); break;
       case 'bill-paid': { e.stopPropagation(); const b = st.bills.find(x => x.id === arg); if (b) { b.paid = b.paid || {}; b.paid[ui.M] = !b.paid[ui.M]; commit(); } break; }
-      case 'ftab': ui.ftab = arg; render(); break;
+      case 'ftab': ui.ftab = arg; if (arg === 'cat') ui.f.cat = 'all'; render(); break;
+      case 'f-cat-go': ui.f.cat = arg; ui.ftab = 'lanc'; render(); { const t = $('#ftabs'); if (t) t.scrollIntoView({ block: 'start' }); window.scrollBy(0, -70); } break;
       case 'f-type': ui.f.type = arg; render(); break;
       case 'f-card': ui.f.card = arg; render(); break;
       case 'tx-add': editTx(null); break;
