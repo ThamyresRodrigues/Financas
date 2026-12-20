@@ -1277,11 +1277,15 @@ const Core = (() => {
     let todayBal = null;
     if (has && today > bd) todayBal = r2(+cash.balance + counted.filter(e => !e.noDate && e.when <= today).reduce((a, e) => a + (e.kind === 'in' ? e.v : -e.v), 0));
     const items = counted.filter(e => e.when <= endM).map(e => { bal = r2(bal + (e.kind === 'in' ? e.v : -e.v)); return Object.assign(e, { bal }); });
-    let min = { v: start, when: startDate };
-    items.forEach(e => { if (e.bal < min.v) min = { v: e.bal, when: e.when }; });
+    // ponto mais baixo só dentro do mês que está na tela (meses seguintes partem do saldo com que o mês começa)
+    const mStart = ym(ey, em) + '-01', inM = e => e.when >= mStart;
+    let entry = start; items.forEach(e => { if (!inM(e)) entry = e.bal; });
+    const from = M === bm ? startDate : mStart;
+    let min = { v: entry, when: from };
+    items.filter(inM).forEach(e => { if (e.bal < min.v) min = { v: e.bal, when: e.when }; });
     const ins = sum(items.filter(e => e.kind === 'in').map(e => e.v)), outs = sum(items.filter(e => e.kind === 'out').map(e => e.v));
     const next = items.find(e => e.kind === 'in' && !e.noDate && e.when >= today) || null;
-    return { has, bd, start, startDate, items, ins, outs, end: r2(start + ins - outs), min, todayBal, next };
+    return { has, bd, start, startDate, items, ins, outs, end: r2(start + ins - outs), min, entry, from, todayBal, next };
   }
 
   /* ---------- avisos de vencimento ---------- */
@@ -4263,7 +4267,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         : `<div class="label">Quanto tem na conta hoje?</div><div class="big" style="font-size:26px">Informe o saldo</div><div class="meta">Com ele o app mostra quanto você terá em cada dia, até o fim do mês.</div>`}
         <div class="chips-row"><button class="pill" data-act="cash-edit">${ic('coins')}${f.has ? 'Atualizar saldo' : 'Informar saldo'}</button></div>
       </div>
-      ${f.min.v < 0 ? `<div class="banner danger">${ic('alert')}<span>O saldo fica negativo em ${C.dateBR(f.min.when)}: <b class="money">${C.brl(f.min.v)}</b>. Veja o que dá para adiar ou antecipar.</span></div>` : ''}
+      ${f.min.v < 0 ? (() => { const w = negWhy(f); return `<div class="banner danger">${ic('alert')}<span>${negText(w, f.start)}</span></div>`; })() : ''}
       <div class="card" style="margin-top:12px">
         <div class="note" style="margin:0 0 10px">${f.has ? `De ${C.dateBR(f.bd)} até o fim de ${C.mLabel(M)}` : `De hoje até o fim de ${C.mLabel(M)}`}</div>
         <div class="d-stats" style="margin-top:0"><div><span>Vai entrar</span><b class="money pos">+ ${C.brl(f.ins)}</b><small>${plural(f.items.filter(e => e.kind === 'in').length, 'entrada', 'entradas')}</small></div><div><span>Vai sair</span><b class="money">− ${C.brl(f.outs)}</b><small>${plural(f.items.filter(e => e.kind === 'out').length, 'conta', 'contas')}</small></div></div>
@@ -4275,6 +4279,16 @@ if (typeof module !== 'undefined') module.exports = Core;
       ${f.items.some(e => e.noDate) ? `<p class="foot">Itens sem dia ficam no fim do mês. Toque neles para informar o dia${isMed() ? ' (nos plantões, é o “Dia do pagamento” de cada local)' : ''}.</p>` : ''}
       <p class="foot">Entradas: ${isMed() ? 'fixo e plantões de cada local no dia em que caem' : 'salário no dia do pagamento'} e extras. Saídas: ${+st.settings.cardPayDay >= 1 ? `fatura no dia em que você paga (dia ${st.settings.cardPayDay}; vence dia ${st.settings.dueDay || 5})` : `fatura no vencimento (dia ${st.settings.dueDay || 5})`} <button class="link" data-act="card-pay">mudar</button> e contas por fora. O VA não entra, porque fica no cartão de benefício.</p>`;
   };
+  // explica o "fica negativo": quais contas vencem antes da próxima entrada
+  function negWhy(f) {
+    if (!(f.min.v < 0)) return null;
+    const outs = f.items.filter(e => e.kind === 'out' && !e.noDate && e.when >= f.from && e.when <= f.min.when);
+    const rec = f.items.find(e => e.kind === 'in' && !e.noDate && e.when > f.min.when);
+    const names = outs.map(e => e.label);
+    const list = names.length > 3 ? names.slice(0, 3).join(', ') + ' e mais ' + (names.length - 3) : names.join(', ').replace(/, ([^,]*)$/, ' e $1');
+    return { when: f.min.when, v: f.min.v, list, n: outs.length, sum: sumv(outs.map(e => e.v)), rec, endOk: f.end >= 0, base: f.entry, baseWhen: f.from, first: f.from === f.startDate };
+  }
+  const negText = (w, start) => `Antes ${w.rec ? `do ${esc(w.rec.label.toLowerCase())} cair (${dShort(w.rec.when)})` : 'da próxima entrada'}, vencem ${esc(w.list)}: <b class="money">${C.brl(w.sum)}</b>, mais do que ${w.first ? `os <span class="money">${C.brl(w.base)}</span> que estão na conta` : `os <span class="money">${C.brl(w.base)}</span> previstos na conta em ${dShort(w.baseWhen)}`}. Em ${dShort(w.when)} ela ficaria em <b class="money">${C.brl(w.v)}</b>${w.rec ? ', e depois volta a subir' : ''}. Se já pagou alguma, marque como paga. Se só paga quando recebe, é só ignorar o aviso.`;
   function cashCardHTML(M) {
     const t = todayISO(), f = C.cashflow(st, M, t);
     if (f.past) return '';
@@ -4288,7 +4302,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div><i class="dot out"></i><span>e sai</span><b class="money">− ${C.brl(f.outs)}</b></div>
       </div>
       <div class="cc-end"><span>Fecha ${C.mLabel(M, true)} com</span><b class="money ${f.end < 0 ? 'neg' : ''}">${C.brl(f.end)}</b></div>
-      ${f.min.v < 0 ? `<div class="note neg" style="margin-top:6px">Fica negativo em ${C.dateBR(f.min.when)} (${C.brl(f.min.v)})</div>` : ''}
+      ${f.min.v < 0 ? (() => { const w = negWhy(f); return `<div class="note neg" style="margin-top:6px">Antes ${w.rec ? 'do ' + esc(w.rec.label.toLowerCase()) + ' (' + dShort(w.rec.when) + ')' : 'da próxima entrada'}, as contas passam o saldo: em ${dShort(w.when)} a conta ficaria em ${C.brl(w.v)}${w.rec ? ' e depois volta a subir' : ''}.</div>`; })() : ''}
     </button>`;
   }
   function incomeWhenHTML(M) {
