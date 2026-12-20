@@ -507,6 +507,31 @@ html[data-theme="dark"] .stepper button{color:var(--tint)}
 .kind-grid.k3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .pnav{margin:14px 0 2px}
 .pnav button{flex:1;height:34px;font-size:14px;font-weight:600}
+
+/* ---------- dia a dia ---------- */
+.banner.danger{background:rgba(214,69,65,.12);color:var(--red);display:flex;gap:8px;align-items:flex-start;margin-top:12px}
+.banner.danger svg{width:18px;height:18px;flex:none;margin-top:1px}
+.tl-m{font-size:19px;font-weight:750;letter-spacing:-.3px;margin:26px 4px 0}
+.tl-h{font-size:14px;font-weight:700;color:var(--text2);margin:18px 6px 8px}
+.row.ev .v small{display:block;font-size:12px;color:var(--text2);margin-top:2px;font-weight:500}
+.row.ev .v small.neg{color:var(--red)}
+.row.ev.out .v>.money{color:var(--text)}
+.cf-end{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:14px;padding-top:12px;border-top:.5px solid var(--sep);font-size:15px;font-weight:600}
+.cf-end b{font-family:var(--round);font-size:24px;font-weight:800;letter-spacing:-.5px}
+.cash-cta{display:flex;align-items:center;gap:14px;width:100%;text-align:left;margin-top:12px}
+.cash-card{display:block;width:100%;text-align:left;margin-top:12px;padding:16px}
+.cc-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cc-row span{display:block;font-size:13px;color:var(--text2)}
+.cc-row b{display:block;font-family:var(--round);font-size:26px;font-weight:800;letter-spacing:-.6px;margin-top:2px}
+.cc-steps{margin-top:12px;display:flex;flex-direction:column;gap:7px}
+.cc-steps>div{display:flex;align-items:center;gap:10px;font-size:14px}
+.cc-steps span{flex:1;min-width:0;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cc-steps b{font-weight:700;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--text3);flex:none}
+.dot.in{background:var(--green-ui)} .dot.out{background:var(--red)}
+.cc-end{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:12px;padding-top:10px;border-top:.5px solid var(--sep);font-size:14.5px;font-weight:600}
+.cc-end b{font-family:var(--round);font-size:20px;font-weight:800}
+.note.neg{color:var(--red)}
 </style>
 </head>
 <body>
@@ -681,7 +706,7 @@ const Core = (() => {
       salary: { values: [{ from: start, v: 0 }], ov: {}, rec: {}, pay: null },
       shifts: { types: [], log: {}, rec: {} },
       fgts: { balance: 0, monthly: 0, rate: 3, updated: '' },
-      bens: [], maint: [],
+      bens: [], maint: [], cash: { balance: null, date: '' },
       va: { values: [{ from: start, v: 0 }], ov: {}, rec: {} },
       vaTx: [],
       inv: { assets: [], moves: [], hist: {}, plan: { monthly: 0, rv: 10, ir: true, horizon: 24 } },
@@ -1138,6 +1163,46 @@ const Core = (() => {
     return { assets: A, base, pct, fromInv, fgts, fgtsM, useF, savedInv, saved, target, missing, p, rate, rm, monthly, custom, months, eta, left, need, onTrack };
   }
 
+  /* ---------- dinheiro dia a dia ---------- */
+  const dayIn = (M, d) => { if (!(+d >= 1)) return null; const { y, m } = pYM(M); return ym(y, m) + '-' + String(Math.min(+d, lastDay(y, m))).padStart(2, '0'); };
+  function cashEvents(st, M, sc) {
+    const ev = [], inc = income(st, M), med = st.settings.profile === 'medico';
+    if (inc.salary > 0) ev.push({ id: 'sal:' + M, kind: 'in', type: 'sal', label: med ? 'Fixo mensal' : 'Salário', sub: med ? 'Valor fixo' : 'Salário líquido', v: inc.salary, date: inc.salPay, done: inc.salRec, M });
+    inc.shifts.items.forEach(i => {
+      if (!(i.net > 0)) return;
+      ev.push({ id: 'sh:' + i.T.id + ':' + M, kind: 'in', type: 'shift', ref: i.T.id, label: i.T.place || i.T.name, sub: (Math.round(i.n * 10) / 10).toLocaleString('pt-BR') + ' × ' + i.T.name + (i.src === 'real' ? '' : i.src === 'media' ? ' (média)' : i.src === 'escala' ? ' (escala prevista)' : ''), v: i.net, date: i.pay, done: inc.shifts.rec, src: i.src, M });
+    });
+    inc.extras.forEach(e => ev.push({ id: 'ex:' + e.id, kind: 'in', type: 'extra', ref: e.id, label: e.desc || e.type, sub: e.type, v: e.v, date: dayIn(M, e.day), done: e.st === 'recebido', M }));
+    const cv = cardScenario(st, M, sc || 'teto');
+    if (cv > 0) ev.push({ id: 'card:' + M, kind: 'out', type: 'card', label: 'Fatura do cartão', sub: card(st, M).hasReal ? 'Fatura de ' + mLabel(M) : 'Previsão da fatura de ' + mLabel(M), v: cv, date: dayIn(M, st.settings.dueDay || 5), done: false, M });
+    porFora(st, M).items.forEach(i => { if (i.eff > 0) ev.push({ id: 'bill:' + i.b.id + ':' + M, kind: 'out', type: 'bill', ref: i.b.id, label: i.b.name, sub: i.b.category + (i.abVA ? ' · VA cobre ' + brl(i.abVA) : ''), v: i.eff, date: dayIn(M, i.b.day), done: i.paid, M }); });
+    return ev;
+  }
+  // saldo corrido: parte do saldo informado (st.cash) e soma tudo o que vence depois dele
+  function cashflow(st, M, today, sc) {
+    const cash = st.cash || {};
+    const has = cash.balance != null && cash.balance !== '' && !!cash.date;
+    const bd = has ? cash.date : today, bm = bd.slice(0, 7);
+    if (M < bm) return { past: true, has, bd };
+    const all = [];
+    for (let m = bm; m <= M; m = addM(m, 1)) cashEvents(st, m, sc).forEach(e => all.push(e));
+    const L = e => { const { y, m } = pYM(e.M); return ym(y, m) + '-' + String(lastDay(y, m)).padStart(2, '0'); };
+    const counted = all.filter(e => !e.date ? !e.done : e.date > bd || (e.date === bd && !e.done))
+      .map(e => Object.assign({}, e, { when: e.date || L(e), noDate: !e.date, late: !!e.date && e.date < today }));
+    counted.sort((a, b) => a.when < b.when ? -1 : a.when > b.when ? 1 : a.noDate !== b.noDate ? (a.noDate ? 1 : -1) : a.kind === b.kind ? 0 : a.kind === 'in' ? -1 : 1);
+    const { y: ey, m: em } = pYM(M), endM = ym(ey, em) + '-' + String(lastDay(ey, em)).padStart(2, '0');
+    let bal = has ? +cash.balance : 0;
+    const start = bal, startDate = bd;
+    let todayBal = null;
+    if (has && today > bd) todayBal = r2(+cash.balance + counted.filter(e => !e.noDate && e.when <= today).reduce((a, e) => a + (e.kind === 'in' ? e.v : -e.v), 0));
+    const items = counted.filter(e => e.when <= endM).map(e => { bal = r2(bal + (e.kind === 'in' ? e.v : -e.v)); return Object.assign(e, { bal }); });
+    let min = { v: start, when: startDate };
+    items.forEach(e => { if (e.bal < min.v) min = { v: e.bal, when: e.when }; });
+    const ins = sum(items.filter(e => e.kind === 'in').map(e => e.v)), outs = sum(items.filter(e => e.kind === 'out').map(e => e.v));
+    const next = items.find(e => e.kind === 'in' && !e.noDate && e.when >= today) || null;
+    return { has, bd, start, startDate, items, ins, outs, end: r2(start + ins - outs), min, todayBal, next };
+  }
+
   /* ---------- patrimônio ---------- */
   const BEM_KINDS = {
     casa: { label: 'Casa / apartamento', i: 'house2', col: '#0E8C82', grp: 'Imóveis' },
@@ -1515,7 +1580,7 @@ const Core = (() => {
     seriesVal, seriesSetFrom, seriesHasOv, isFood, income, billActive, billVal, cardFood, porFora,
     fixedActive, instN, instActive, instEnd, realMonths, ritmoVar, card, cardScenario, month, projection, annual,
     instCommitted, reserveSim, categorize, matchFixed, learnRule, parseDate, parseRows, parseCSV, parseText,
-    DREAM_KINDS, FGTS_KINDS, dreamAssets, dreamUse, dreamMaxPct, dreamCalc, dreamTarget, dreamUsesFgts, fgtsFV, BEM_KINDS, maintStats, patrimony, payDate, payLabel, shiftCount, shiftNet, shiftsIncome, shiftStats, INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
+    DREAM_KINDS, FGTS_KINDS, dreamAssets, dreamUse, dreamMaxPct, dreamCalc, dreamTarget, dreamUsesFgts, fgtsFV, BEM_KINDS, maintStats, patrimony, cashEvents, cashflow, payDate, payLabel, shiftCount, shiftNet, shiftsIncome, shiftStats, INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
     readXlsx, buildPreview, findHeader, commitImport, invoiceForDate, SUMMARY_RE, REFUND_RE
   };
 })();
@@ -1670,6 +1735,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     out.fgts = Object.assign({ balance: 0, monthly: 0, rate: 3, updated: '' }, out.fgts || {});
     if (!Array.isArray(out.bens)) out.bens = [];
     if (!Array.isArray(out.maint)) out.maint = [];
+    if (!out.cash || typeof out.cash !== 'object') out.cash = { balance: null, date: '' };
     if (out.salary.pay === undefined) out.salary.pay = null;
     if (typeof out.settings.profile !== 'string') out.settings.profile = '';
     if (typeof out.settings.photo !== 'string') out.settings.photo = '';
@@ -1922,7 +1988,7 @@ if (typeof module !== 'undefined') module.exports = Core;
 
   /* ======================= RENDER ======================= */
   const TABS = [['resumo', 'Início', 'home'], ['entradas', 'Entradas', 'inbox'], ['fatura', 'Fatura', 'card'], ['sonhos', 'Sonhos', 'gauge'], ['invest', 'Investir', 'piggy'], ['mais', 'Mais', 'grid']];
-  const TAB_OF = { importar: 'fatura', porfora: 'mais', projecoes: 'mais', patrimonio: 'invest' };
+  const TAB_OF = { importar: 'fatura', porfora: 'mais', projecoes: 'mais', patrimonio: 'invest', fluxo: 'resumo' };
   function render() {
     applyTheme();
     const M = ui.M, stt = monthStatus(M);
@@ -1947,6 +2013,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       if (!inc.total) A.push({ ic: 'steth', col: 'var(--orange)', t: 'Plantões não informados', s: `Cadastre seus plantões em Entradas para calcular o saldo livre de ${C.mLabel(M)}.`, act: [['Cadastrar', 'goto', 'entradas']] });
       else if (inc.shifts.items.some(i => i.src === 'media' || i.src === 'escala') && M <= C.addM(nowCal(), 1)) A.push({ ic: 'steth', col: '#7C5CF0', t: `Plantões de ${C.mLabel(M)} são previsão`, s: `O app usou ${inc.shifts.items.filter(i => i.src !== 'real').map(i => fmtN(i.n) + ' de ' + i.T.name).join(', ')} (${SRC[inc.shifts.items.find(i => i.src !== 'real').src]}). Marque os que você fez para a conta ficar exata.`, act: [['Marcar', 'goto', 'entradas']] });
     } else if (!inc.salary) A.push({ ic: 'briefcase', col: 'var(--orange)', t: 'Salário líquido não preenchido', s: `Informe em Entradas para calcular o saldo livre e o % da renda de ${C.mLabel(M)}.`, act: [['Preencher', 'goto', 'entradas']] });
+    { const f = C.cashflow(st, M, todayISO()); if (!f.past && f.has && f.min.v < 0) A.push({ ic: 'alert', col: 'var(--red)', t: `Conta fica negativa em ${C.dateBR(f.min.when)}`, s: `Previsão de ${C.brl(f.min.v)} nesse dia, antes das próximas entradas.`, act: [['Ver dia a dia', 'goto', 'fluxo']] }); }
     if (inc.salary && inc.salPay && !inc.salRec) {
       const dd = daysTo(isoD(inc.salPay));
       if (dd < 0 && dd >= -20) A.push({ ic: 'cal', col: 'var(--orange)', t: `${isMed() ? 'Fixo' : 'Salário'} era para ter caído em ${C.dateBR(inc.salPay)}`, s: 'Se já caiu, marque como recebido em Entradas.', act: [['Ver', 'goto', 'entradas']] });
@@ -2020,7 +2087,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="hello"><div style="min-width:0"><h1>${firstName() ? 'Olá, ' + esc(firstName()) : 'Olá!'}</h1><p>${esc(today.replace(/^./, x => x.toUpperCase()))}${firstName() ? '' : ' · <button class="link" data-act="profile">adicione seu nome e foto</button>'}</p></div></div>
       ${!st.tx.length && !st.bills.length && !st.fixed.length && !inc.total && !st.inv.assets.length ? `<div class="card" style="margin-bottom:12px"><div style="font-weight:650;font-size:17px">Bem-vinda(o)! Comece por aqui</div><p class="note" style="margin:6px 0 10px">1. Informe o salário líquido · 2. Cadastre as contas por fora (luz, condomínio…) · 3. Importe a fatura do cartão. Se você tem um backup, restaure em Ajustes.</p><div class="btn-row" style="flex-wrap:wrap"><button class="btn sm tinted" data-act="goto" data-arg="entradas">Salário</button><button class="btn sm tinted" data-act="goto" data-arg="porfora">Contas</button><button class="btn sm tinted" data-act="goto" data-arg="importar">Importar fatura</button><button class="btn sm tinted" data-act="goto" data-arg="invest">Investimentos</button><button class="btn sm gray" data-act="settings">Restaurar backup</button></div></div>` : ''}
       <div class="card hero">
-        ${inc.total > 0 ? `<div class="label">Saldo livre ${c.hasReal ? 'projetado' : 'estimado'} em ${C.mLabel(M)}</div>
+        ${inc.total > 0 ? `<div class="label">Sobra ${c.hasReal ? 'projetada' : 'estimada'} de ${C.mLabel(M)} (entradas − gastos do mês)</div>
         <div class="big ${m.saldo >= 0 ? 'pos' : 'neg'}">${money(m.saldo)}</div>
         <div class="meta">Entradas ${money(inc.total)} − Cartão ${money(m.cardV)} − Por fora ${money(pf.total)}${pf.abVA ? ` <span class="muted">(VA cobriu ${money(pf.abVA)} da alimentação)</span>` : ''}</div>
         ${inc.va > 0 && !pf.abVA ? `<div class="banner">O VA de ${money(inc.va)} não está abatendo nenhuma conta. <button class="link" data-act="goto" data-arg="porfora">Ver em Por fora</button></div>` : ''}
@@ -2031,7 +2098,9 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div class="meter-legend"><span>${pct0(p)} da renda comprometida</span><span>despesas <span class="money">${C.brl(m.desp)}</span></span></div>` : ''}
         ${chips ? `<div class="chips-row">${chips}</div>` : ''}
       </div>
+      ${cashCardHTML(M)}
       <div class="acts" role="toolbar" aria-label="Atalhos">
+        <button data-act="goto" data-arg="fluxo"><span class="ai">${ic('cal')}</span>Dia a dia</button>
         ${isMed() ? `<button data-act="goto" data-arg="entradas"><span class="ai">${ic('steth')}</span>Plantões</button>` : `<button data-act="goto" data-arg="entradas"><span class="ai">${ic('inbox')}</span>Entradas</button>`}
         <button data-act="goto" data-arg="porfora"><span class="ai">${ic('house2')}</span>Contas</button>
         <button data-act="goto" data-arg="importar"><span class="ai">${ic('import')}</span>Importar fatura</button>
@@ -2236,11 +2305,12 @@ if (typeof module !== 'undefined') module.exports = Core;
       <h1 class="large-title">${med ? 'Entradas e plantões' : 'Entradas'}</h1>
       <p class="subtitle">${C.mLong(M).replace(/^./, x => x.toUpperCase())}</p>
       <div class="card hero">
-        <div class="label">Total de entradas</div>
+        <div class="label">Total de entradas no mês</div>
         <div class="big">${money(inc.total)}</div>
         <div class="meta">${parts}</div>
-        <div class="chips-row"><span class="pill ok">${ic('check')}Recebido <span class="money">${C.brl(inc.received)}</span></span><span class="pill">${ic('clock')}A receber <span class="money">${C.brl(inc.pending)}</span></span>${pd && !inc.salRec && !med ? `<span class="pill">${ic('cal')}Salário cai ${ddmm(pd)}</span>` : ''}${inc.va ? `<span class="pill">${ic('food')}+ VA <span class="money">${C.brl(inc.va)}</span> (benefício)</span>` : ''}</div>
+        <div class="chips-row"><span class="pill ok">${ic('check')}Recebido <span class="money">${C.brl(inc.received)}</span></span><span class="pill">${ic('clock')}A receber <span class="money">${C.brl(inc.pending)}</span></span>${inc.va ? `<span class="pill">${ic('food')}+ VA <span class="money">${C.brl(inc.va)}</span> (benefício)</span>` : ''}</div>
       </div>
+      ${incomeWhenHTML(M)}
       ${med ? shiftsSection(M, inc) + salBlock : salBlock}
       <div class="section-h">Vale-alimentação (benefício)</div>
       <div class="group">
@@ -2900,6 +2970,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="section-h">Seu mês</div>
       <div class="group">
         ${row('goto', 'entradas', isMed() ? 'steth' : 'inbox', isMed() ? '#7C5CF0' : '#1FB37E', isMed() ? 'Entradas e plantões' : 'Entradas', `${isMed() ? 'Plantões, fixo' : 'Salário'}, extras e VA · <span class="money">${C.brl(inc.total)}</span>`)}
+        ${row('goto', 'fluxo', 'cal', 'var(--brand)', 'Dia a dia do dinheiro', st.cash && st.cash.balance != null ? 'Saldo de ' + C.dateBR(st.cash.date) + ': <span class="money">' + C.brl(+st.cash.balance) + '</span>' : 'Saldo na conta, entradas e contas por data')}
         ${row('goto', 'porfora', 'house2', '#8A6A4B', 'Gastos por fora', `Contas fora do cartão · <span class="money">${C.brl(pf.total)}</span>`)}
         ${row('goto', 'importar', 'import', 'var(--blue)', 'Importar fatura', 'Planilha, CSV ou texto do banco')}
         ${row('goto', 'projecoes', 'trend', '#7C5CF0', 'Projeções', 'Próximos 16 meses e fechamento do ano')}
@@ -3203,7 +3274,9 @@ if (typeof module !== 'undefined') module.exports = Core;
   function typeRowHTML(t, i) {
     return `<div class="group onb-type" data-ti="${i}" data-id="${esc(t.id || '')}" style="margin-bottom:12px">${fieldsHTML([
       { k: 't' + i + '_name', label: 'Plantão', value: t.name || '', ph: 'Ex.: PS 12h' },
+      { k: 't' + i + '_place', label: 'Local (quem paga)', value: t.place || '', ph: 'Ex.: Hospital X' },
       { k: 't' + i + '_value', label: 'Valor bruto', money: true, value: t.value || '', ph: '0,00' },
+      { k: 't' + i + '_pd', label: 'Dia que cai', type: 'number', value: t.payDay || '', ph: 'ex.: 20', min: 1, max: 31 },
       { k: 't' + i + '_plan', label: 'Quantos por mês', type: 'number', value: t.plan == null ? '' : t.plan, ph: 'média', min: 0 },
       { k: 't' + i + '_tax', label: 'Impostos (%)', type: 'number', value: t.tax || '', ph: '0', min: 0, max: 60 },
       { k: 't' + i + '_lag', type: 'seg', value: String(t.lag == null ? 1 : t.lag), options: [['1', 'Recebe no mês seguinte'], ['0', 'No mesmo mês']] }
@@ -3256,7 +3329,8 @@ if (typeof module !== 'undefined') module.exports = Core;
     const readTypes = () => $$('.onb-type', ov).map(g => {
       const i = g.dataset.ti, q = k => g.querySelector(`[name="t${i}_${k}"]`);
       const v = C.parseMoney(q('value').value), plan = q('plan').value, tax = q('tax').value;
-      return { id: g.dataset.id || '', name: q('name').value.trim(), value: isNaN(v) ? '' : C.r2(v), plan: plan === '' ? null : Math.max(0, +plan), tax: tax === '' ? 0 : Math.min(60, Math.max(0, +tax)), lag: +g.querySelector(`[name="t${i}_lag"]`).value };
+      const pd = parseInt(q('pd').value);
+      return { id: g.dataset.id || '', name: q('name').value.trim(), place: q('place').value.trim(), payDay: pd >= 1 && pd <= 31 ? pd : null, value: isNaN(v) ? '' : C.r2(v), plan: plan === '' ? null : Math.max(0, +plan), tax: tax === '' ? 0 : Math.min(60, Math.max(0, +tax)), lag: +g.querySelector(`[name="t${i}_lag"]`).value };
     });
     const payPrev = () => {
       const p = $('#onb-pay', ov); if (!p) return;
@@ -3292,8 +3366,8 @@ if (typeof module !== 'undefined') module.exports = Core;
         T.forEach(t => {
           if (!(t.value > 0)) return;
           const ex = t.id && st.shifts.types.find(x => x.id === t.id);
-          const o = { name: t.name || 'Plantão', value: t.value, plan: t.plan, tax: t.tax, lag: t.lag };
-          if (ex) Object.assign(ex, o); else st.shifts.types.push(Object.assign({ id: C.uid(), place: '', payDay: null, active: true }, o));
+          const o = { name: t.name || 'Plantão', place: t.place, payDay: t.payDay, value: t.value, plan: t.plan, tax: t.tax, lag: t.lag };
+          if (ex) Object.assign(ex, o); else st.shifts.types.push(Object.assign({ id: C.uid(), active: true }, o));
         });
       }
       ov.classList.add('out');
@@ -3349,14 +3423,14 @@ if (typeof module !== 'undefined') module.exports = Core;
       title: id ? t.name : 'Novo tipo de plantão',
       html: `<div class="group">${fieldsHTML([
         { k: 'name', label: 'Nome', value: t.name, ph: 'Ex.: PS 12h, UTI 24h' },
-        { k: 'place', label: 'Local', value: t.place || '', ph: 'opcional' },
+        { k: 'place', label: 'Local (quem paga)', value: t.place || '', ph: 'Ex.: Hospital X' },
         { k: 'value', label: 'Valor bruto', money: true, value: t.value, ph: '0,00' },
         { k: 'tax', label: 'Impostos / retenção (%)', type: 'number', value: t.tax || '', ph: '0', min: 0, max: 60 }
       ])}</div>
       <div class="section-h">Recebimento</div>
       <div class="group">${fieldsHTML([
         { k: 'lag', type: 'seg', value: String(t.lag == null ? 1 : t.lag), options: [['1', 'No mês seguinte'], ['2', 'Dois meses depois'], ['0', 'No mesmo mês']] },
-        { k: 'payDay', label: 'Dia do pagamento', type: 'number', value: t.payDay || '', ph: 'opcional', min: 1, max: 31 }
+        { k: 'payDay', label: 'Dia que cai na conta', type: 'number', value: t.payDay || '', ph: 'ex.: 20', min: 1, max: 31 }
       ])}</div>
       <div class="section-h">Previsão</div>
       <div class="group">${fieldsHTML([{ k: 'plan', label: 'Escala fixa por mês', type: 'number', value: t.plan == null ? '' : t.plan, ph: 'usar a média', min: 0 }])}</div>
@@ -3401,8 +3475,8 @@ if (typeof module !== 'undefined') module.exports = Core;
     const stats = C.shiftStats(st, M);
     const pays = sh.items.map(i => i.pay).filter(Boolean).sort();
     return `
-      <div class="section-h">Plantões recebidos em ${C.mLabel(M, true)}<button data-act="shift-type-add">Novo tipo</button></div>
-      <div class="group">${sh.items.map(i => `<button class="row ind" data-act="shift-type-edit" data-arg="${i.T.id}"><span class="av" style="background:#7C5CF0">${ic('steth')}</span><div class="main"><div class="t">${esc(i.T.name)}</div><div class="s wrap">${fmtN(i.n)} × <span class="money">${C.brl(i.T.value)}</span>${+i.T.tax ? ' − ' + fmtN(i.T.tax) + '%' : ''} · ${i.T.lag ? 'feitos em ' + C.mLabel(i.W, true) : 'feitos neste mês'} · ${SRC[i.src]}</div></div><div class="v money">${C.brl(i.net)}</div>${ic('chevR', 'chev')}</button>`).join('')}
+      <div class="section-h">Plantões de ${C.mLabel(M, true)}<button data-act="shift-type-add">Novo tipo</button></div>
+      <div class="group">${sh.items.map(i => `<button class="row ind" data-act="shift-type-edit" data-arg="${i.T.id}"><span class="av" style="background:#7C5CF0">${ic('steth')}</span><div class="main"><div class="t">${esc(i.T.place ? i.T.place + ' · ' + i.T.name : i.T.name)}</div><div class="s wrap">${i.pay ? 'cai ' + dShort(i.pay) + ' · ' : ''}${fmtN(i.n)} × <span class="money">${C.brl(i.T.value)}</span>${+i.T.tax ? ' − ' + fmtN(i.T.tax) + '%' : ''} · ${i.T.lag ? 'feitos em ' + C.mLabel(i.W, true) : 'feitos neste mês'} · ${SRC[i.src]}</div></div><div class="v money">${C.brl(i.net)}</div>${ic('chevR', 'chev')}</button>`).join('')}
         <div class="row ind"><span class="av" style="background:${sh.rec ? '#28A745' : '#8E8E93'}">${ic(sh.rec ? 'check' : 'clock')}</span><div class="main"><div class="t">Recebidos em ${C.mLabel(M)}</div>${pays.length ? `<div class="s">Pagamento ${C.dateBR(pays[0])}</div>` : ''}</div><label class="switch"><input type="checkbox" data-act="sh-rec" ${sh.rec ? 'checked' : ''}><i></i></label></div>
       </div>
       <div class="section-h">Escala de ${C.mLabel(M)}</div>
@@ -3588,7 +3662,7 @@ if (typeof module !== 'undefined') module.exports = Core;
           if (rec.txId) { st.tx = st.tx.filter(t => t.id !== rec.txId); rec.txId = null; }
           let bill = rec.billId && st.bills.find(b => b.id === rec.billId);
           if (!bill) { bill = { id: C.uid(), rec: false, paid: {}, food: false, variable: false, needsFill: false, maintId: rec.id }; st.bills.push(bill); rec.billId = bill.id; }
-          Object.assign(bill, { name: label, category: 'Manutenção', m, v, note: 'Manutenção de ' + bem.name });
+          Object.assign(bill, { name: label, category: 'Manutenção', m, v, note: 'Manutenção de ' + bem.name, day: d.slice(0, 7) === m ? +d.slice(8, 10) : null });
         } else {
           if (rec.billId) { st.bills = st.bills.filter(b => b.id !== rec.billId); rec.billId = null; }
           let tx = rec.txId && st.tx.find(t => t.id === rec.txId);
@@ -3603,6 +3677,117 @@ if (typeof module !== 'undefined') module.exports = Core;
   function unlinkMaint(x) {
     if (x.billId) st.bills = st.bills.filter(b => b.id !== x.billId);
     if (x.txId) st.tx = st.tx.filter(t => t.id !== x.txId);
+  }
+
+
+  /* ======================= DINHEIRO DIA A DIA ======================= */
+  const dShort = iso => { const d = isoD(iso); return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }); };
+  const dLong = iso => { const d = isoD(iso), t = todayISO(); if (iso === t) return 'Hoje'; if (iso === C.isoDate(new Date(Date.now() + 864e5))) return 'Amanhã'; return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }).replace('.', '').replace(/^./, x => x.toUpperCase()); };
+  const EV_IC = { sal: ['briefcase', '#28A745'], shift: ['steth', '#7C5CF0'], extra: ['spark', '#FF9500'], card: ['card', '#2F6FDB'], bill: ['house2', '#8A6A4B'] };
+  const evAct = e => e.type === 'sal' ? 'data-act="sal-edit"' : e.type === 'shift' ? `data-act="shift-type-edit" data-arg="${e.ref}"` : e.type === 'extra' ? `data-act="extra-edit" data-arg="${e.ref}"` : e.type === 'bill' ? `data-act="bill-edit" data-arg="${e.ref}"` : 'data-act="goto" data-arg="fatura"';
+  function editCash() {
+    const c = st.cash || {};
+    openSheet({
+      title: 'Saldo na conta',
+      html: `<div class="group">${fieldsHTML([
+        { k: 'balance', label: 'Tenho na conta', money: true, value: c.balance == null ? '' : c.balance, ph: '0,00' },
+        { k: 'date', label: 'Em', type: 'date', value: todayISO() }
+      ])}</div>
+      <p class="foot">Some o que está disponível na conta corrente (e na carteira, se quiser). Não conte investimentos nem o FGTS.</p>
+      <p class="foot">A partir desse valor, o app soma cada entrada e desconta cada conta na data em que acontece. O que tem data anterior ao saldo informado já está nele. Atualize sempre que olhar o extrato.</p>`,
+      onMount: sh => setTimeout(() => { const i = sh.querySelector('[name=balance]'); if (i) i.focus(); }, 350),
+      save: sh => {
+        const v = readMoney(sh.querySelector('[name=balance]')), d = val(sh, 'date');
+        if (v == null || isNaN(v)) { toast('Informe o saldo', 'err'); return false; }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) { toast('Data inválida', 'err'); return false; }
+        st.cash = { balance: v, date: d };
+        commit('Saldo atualizado');
+      }
+    });
+  }
+  function evRowHTML(e, showBal) {
+    const [i, col] = EV_IC[e.type] || ['coins', '#8E8E93'];
+    const sign = e.kind === 'in' ? '+' : '−';
+    return `<button class="row ev ${e.kind}" ${evAct(e)}><span class="av" style="background:${col}">${ic(i)}</span><div class="main"><div class="t">${esc(e.label)}</div><div class="s">${esc(e.sub || '')}${e.late ? ' · <b class="warnc">confirme se já ' + (e.kind === 'in' ? 'caiu' : 'saiu') + '</b>' : ''}</div></div><div class="v"><span class="money ${e.kind === 'in' ? 'pos' : ''}">${sign} ${C.brl(e.v)}</span>${showBal ? `<small class="money ${e.bal < 0 ? 'neg' : ''}">saldo ${C.brl(e.bal)}</small>` : ''}</div></button>`;
+  }
+  function timelineHTML(items, showBal) {
+    let html = '', last = null, lastM = null;
+    const multi = new Set(items.map(e => e.when.slice(0, 7))).size > 1;
+    items.forEach(e => {
+      const k = e.noDate ? 'nodate' + e.M : e.when;
+      if (k !== last) {
+        if (last !== null) html += '</div>';
+        if (multi && e.when.slice(0, 7) !== lastM) { html += `<div class="tl-m">${C.mLong(e.when.slice(0, 7)).replace(/^./, x => x.toUpperCase())}</div>`; lastM = e.when.slice(0, 7); }
+        html += `<div class="tl-h">${e.noDate ? 'Sem dia definido' : dLong(e.when)}${!e.noDate && e.when < todayISO() ? ' · já passou' : ''}</div><div class="group">`;
+        last = k;
+      }
+      html += evRowHTML(e, showBal);
+    });
+    return html ? html + '</div>' : '';
+  }
+  VIEWS.fluxo = () => {
+    const M = ui.M, t = todayISO(), f = C.cashflow(st, M, t), filt = ui.cf || 'all';
+    if (f.past) return `<h1 class="large-title">Dia a dia</h1><p class="subtitle">${C.mLong(M).replace(/^./, x => x.toUpperCase())}</p>
+      <div class="card"><div style="font-weight:700;font-size:17px">Mês que já passou</div><p class="note" style="margin:6px 0 12px">O dia a dia começa no saldo que você informou (${C.dateBR(f.bd)}). Avance para o mês atual ou os próximos.</p><div class="btn-row"><button class="btn tinted block" data-act="goto-month" data-arg="${f.bd.slice(0, 7)}">Ir para ${C.mLabel(f.bd.slice(0, 7))}</button></div></div>`;
+    const list = f.items.filter(e => filt === 'all' || (filt === 'in' ? e.kind === 'in' : e.kind === 'out'));
+    const plan = st.inv.plan.monthly || 0;
+    return `
+      <h1 class="large-title">Dia a dia</h1>
+      <p class="subtitle">Quanto tem, quanto entra e quando, até o fim de ${C.mLabel(M)}</p>
+      <div class="card hero">
+        ${f.has ? `<div class="label">${f.bd === t ? 'Na conta hoje' : 'Na conta em ' + C.dateBR(f.bd)}</div><div class="big">${money(+st.cash.balance)}</div>
+            ${f.todayBal != null ? `<div class="meta">Hoje, estimado: <b class="money">${C.brl(f.todayBal)}</b>, contando o que estava previsto desde ${C.dateBR(f.bd)}</div>` : ''}`
+        : `<div class="label">Quanto tem na conta hoje?</div><div class="big" style="font-size:26px">Informe o saldo</div><div class="meta">Com ele o app mostra quanto você terá em cada dia, até o fim do mês.</div>`}
+        <div class="chips-row"><button class="pill" data-act="cash-edit">${ic('coins')}${f.has ? 'Atualizar saldo' : 'Informar saldo'}</button></div>
+      </div>
+      ${f.min.v < 0 ? `<div class="banner danger">${ic('alert')}<span>O saldo fica negativo em ${C.dateBR(f.min.when)}: <b class="money">${C.brl(f.min.v)}</b>. Veja o que dá para adiar ou antecipar.</span></div>` : ''}
+      <div class="card" style="margin-top:12px">
+        <div class="note" style="margin:0 0 10px">${f.has ? `De ${C.dateBR(f.bd)} até o fim de ${C.mLabel(M)}` : `De hoje até o fim de ${C.mLabel(M)}`}</div>
+        <div class="d-stats" style="margin-top:0"><div><span>Vai entrar</span><b class="money pos">+ ${C.brl(f.ins)}</b><small>${plural(f.items.filter(e => e.kind === 'in').length, 'entrada', 'entradas')}</small></div><div><span>Vai sair</span><b class="money">− ${C.brl(f.outs)}</b><small>${plural(f.items.filter(e => e.kind === 'out').length, 'conta', 'contas')}</small></div></div>
+        <div class="cf-end"><span>${f.has ? 'Fecha ' + C.mLabel(M) + ' com' : 'Sobra até o fim de ' + C.mLabel(M) + ' (sem o saldo)'}</span><b class="money ${f.end < 0 ? 'neg' : ''}">${C.brl(f.end)}</b></div>
+        ${plan ? `<div class="kv"><span>Depois do aporte planejado (${C.brl(plan)})</span><span class="money ${f.end - plan < 0 ? 'neg' : ''}">${C.brl(f.end - plan)}</span></div>` : ''}
+      </div>
+      <div class="seg pnav">${[['all', 'Tudo'], ['in', 'Entradas'], ['out', 'Saídas']].map(([k, l]) => `<button class="${filt === k ? 'on' : ''}" data-act="cf-filter" data-arg="${k}">${l}</button>`).join('')}</div>
+      ${list.length ? timelineHTML(list, filt === 'all') : `<div class="empty" style="margin-top:12px">Nada ${filt === 'in' ? 'a receber' : filt === 'out' ? 'a pagar' : 'previsto'} até o fim de ${C.mLabel(M)}.</div>`}
+      ${f.items.some(e => e.noDate) ? `<p class="foot">Itens sem dia ficam no fim do mês. Toque neles para informar o dia${isMed() ? ' (nos plantões, é o “Dia do pagamento” de cada local)' : ''}.</p>` : ''}
+      <p class="foot">Entradas: ${isMed() ? 'fixo e plantões de cada local no dia em que caem' : 'salário no dia do pagamento'} e extras. Saídas: fatura no vencimento (dia ${st.settings.dueDay || 5}) e contas por fora. O VA não entra, porque fica no cartão de benefício.</p>`;
+  };
+  function cashCardHTML(M) {
+    const t = todayISO(), f = C.cashflow(st, M, t);
+    if (f.past) return '';
+    if (!f.has) return `<button class="card cash-cta" data-act="cash-edit"><span class="d-ic" style="background:var(--brand)">${ic('coins')}</span><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:16px">Quanto tem na conta hoje?</div><div class="note">Informe e veja, dia a dia, quanto entra, quanto sai e com quanto você fecha o mês.</div></div>${ic('chevR', 'chev')}</button>`;
+    const nx = f.next;
+    return `<button class="card cash-card" data-act="goto" data-arg="fluxo">
+      <div class="cc-row"><div><span>${f.bd === t ? 'Na conta hoje' : 'Na conta em ' + C.dateBR(f.bd)}</span><b class="money">${C.brl(+st.cash.balance)}</b></div>${ic('chevR', 'chev')}</div>
+      <div class="cc-steps">
+        ${nx ? `<div><i class="dot in"></i><span>Próxima: ${dShort(nx.when)} · ${esc(nx.label)}</span><b class="money pos">+ ${C.brl(nx.v)}</b></div>` : ''}
+        <div><i class="dot"></i><span>Até o fim de ${C.mLabel(M, true)} entra</span><b class="money pos">+ ${C.brl(f.ins)}</b></div>
+        <div><i class="dot out"></i><span>e sai</span><b class="money">− ${C.brl(f.outs)}</b></div>
+      </div>
+      <div class="cc-end"><span>Fecha ${C.mLabel(M, true)} com</span><b class="money ${f.end < 0 ? 'neg' : ''}">${C.brl(f.end)}</b></div>
+      ${f.min.v < 0 ? `<div class="note neg" style="margin-top:6px">Fica negativo em ${C.dateBR(f.min.when)} (${C.brl(f.min.v)})</div>` : ''}
+    </button>`;
+  }
+  function incomeWhenHTML(M) {
+    const t = todayISO();
+    const ev = C.cashEvents(st, M).filter(e => e.kind === 'in');
+    if (!ev.length) return '';
+    ev.forEach(e => { e.when = e.date || ''; });
+    ev.sort((a, b) => !a.when ? 1 : !b.when ? -1 : a.when < b.when ? -1 : 1);
+    const has = st.cash && st.cash.balance != null && st.cash.date;
+    let acc = has && M === st.cash.date.slice(0, 7) ? +st.cash.balance : 0;
+    const startTxt = has && M === st.cash.date.slice(0, 7) ? `<div class="row"><span class="av" style="background:var(--brand)">${ic('coins')}</span><div class="main"><div class="t">Na conta em ${dShort(st.cash.date)}</div><div class="s">saldo que você informou</div></div><div class="v"><span class="money">${C.brl(+st.cash.balance)}</span></div></div>` : '';
+    const rows = ev.map(e => {
+      const counted = !has || M !== st.cash.date.slice(0, 7) || !e.date ? !e.done || !has : (e.date > st.cash.date || (e.date === st.cash.date && !e.done));
+      if (counted) acc = C.r2(acc + e.v);
+      const [i, col] = EV_IC[e.type];
+      const before = has && e.date && e.date < st.cash.date;
+      const st8 = e.done ? '<span class="badge b-green">recebido</span>' : before ? '' : e.date && e.date < t ? '<span class="badge b-orange">confirme</span>' : '';
+      return `<button class="row ev in" ${evAct(e)}><span class="av" style="background:${col}">${ic(i)}</span><div class="main"><div class="t">${e.date ? dShort(e.date) + ' · ' : ''}${esc(e.label)}</div><div class="s">${esc(e.sub || '')}${!e.date ? ' · sem dia definido' : ''}</div></div><div class="v"><span class="money pos">+ ${C.brl(e.v)}</span><small>${st8 || (counted ? `<span class="money">${has && M === st.cash.date.slice(0, 7) ? 'fica ' : 'soma '}${C.brl(acc)}</span>` : 'já no saldo')}</small></div></button>`;
+    }).join('');
+    return `<div class="section-h">Quando cai o dinheiro<button data-act="goto" data-arg="fluxo">Dia a dia</button></div>
+      <div class="group">${startTxt}${rows}</div>
+      <p class="foot">${has ? 'A coluna da direita mostra quanto você terá depois de cada entrada, sem descontar as contas. O dia a dia completo, com contas e fatura, fica em “Dia a dia”.' : 'Informe quanto tem na conta hoje em “Dia a dia” para ver quanto terá depois de cada entrada.'} ${isMed() ? 'O dia de cada local se ajusta tocando no plantão.' : ''}</p>`;
   }
 
   /* ======================= FORMULÁRIOS ======================= */
@@ -3658,6 +3843,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         { k: 'type', type: 'select', label: 'Tipo', options: Object.keys(EXTRA_TYPES).map(t => `<option ${t === e.type ? 'selected' : ''}>${esc(t)}</option>`).join('') },
         { k: 'desc', label: 'Descrição', value: e.desc, ph: e.type },
         { k: 'm', label: 'Mês', type: 'month', value: e.m },
+        { k: 'day', label: 'Dia que cai', type: 'number', value: e.day || '', ph: 'opcional', min: 1, max: 31 },
         { k: 'base', label: 'Valor base das férias', money: true, value: '', ph: 'opcional', hide: !isFer },
         { k: 'v', label: 'Valor líquido', money: true, value: e.v, ph: '0,00' },
         { k: 'st', type: 'seg', value: e.st, options: [['previsto', 'Previsto'], ['recebido', 'Recebido']] }
@@ -3676,7 +3862,8 @@ if (typeof module !== 'undefined') module.exports = Core;
         const m = val(sh, 'm');
         if (v == null || v <= 0) { toast('Informe o valor', 'err'); return false; }
         if (!/^\d{4}-\d{2}$/.test(m)) { toast('Mês inválido', 'err'); return false; }
-        const o = { type: val(sh, 'type'), desc: val(sh, 'desc').trim(), m, v, st: val(sh, 'st') };
+        const dy = parseInt(val(sh, 'day'));
+        const o = { type: val(sh, 'type'), desc: val(sh, 'desc').trim(), m, v, st: val(sh, 'st'), day: dy >= 1 && dy <= 31 ? dy : null };
         if (id) Object.assign(e, o); else st.extras.push(Object.assign({ id: C.uid() }, o));
         commit(id ? 'Entrada atualizada' : 'Entrada adicionada');
       }
@@ -3695,6 +3882,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         { k: 'name', label: 'Nome', value: b ? b.name : '', ph: 'Ex.: Água' },
         { k: 'category', type: 'select', label: 'Categoria', options: catOptions(b ? b.category : 'Contas de consumo') },
         { k: 'v', label: 'Valor em ' + C.mLabel(M, true), money: true, value: cur, ph: '0,00' },
+        { k: 'day', label: 'Dia do vencimento', type: 'number', value: b && b.day ? b.day : '', ph: 'opcional', min: 1, max: 31 },
         { k: 'rec', type: 'seg', value: isRec ? '1' : '0', options: [['1', 'Recorrente'], ['0', 'Só este mês (pontual)']] },
         { k: 'food', type: 'switch', label: 'Paga com o VA (alimentação)', value: b ? C.isFood(b) : false }
       ])}</div>
@@ -3728,7 +3916,8 @@ if (typeof module !== 'undefined') module.exports = Core;
         if (!name) { toast('Informe o nome', 'err'); return false; }
         if (v == null || v < 0) { toast('Valor inválido', 'err'); return false; }
         const rec = val(sh, 'rec') === '1';
-        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim(), food: !!val(sh, 'food') };
+        const dy = parseInt(val(sh, 'day'));
+        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim(), food: !!val(sh, 'food'), day: dy >= 1 && dy <= 31 ? dy : null };
         if (!rec) {
           if (b && b.rec) { // converte em pontual para este mês: pula o mês e cria pontual
             b.skip = b.skip || {}; b.skip[M] = true;
@@ -4248,6 +4437,9 @@ if (typeof module !== 'undefined') module.exports = Core;
       case 'profile': editProfile(); break;
       case 'dream-add': editDream(null, arg || null); break;
       case 'pay-edit': editPayDay(); break;
+      case 'cash-edit': editCash(); break;
+      case 'cf-filter': ui.cf = arg; render(); break;
+      case 'goto-month': ui.M = arg; render(); break;
       case 'shift-type-add': editShiftType(null); break;
       case 'shift-type-edit': editShiftType(arg); break;
       case 'sh-inc': shiftStep(arg, 1); break;
