@@ -562,6 +562,22 @@ html[data-theme="dark"] .stepper button{color:var(--tint)}
 .al-hero .d-ic svg{width:21px;height:21px}
 .al-hero b{font-size:17px}
 .al-hero .note{margin:4px 0 0}
+.al-row .main{flex:1;min-width:0}
+.date-wrap{flex:1;min-width:0;position:relative;display:flex;justify-content:flex-end;align-items:center;min-height:44px}
+.date-wrap input{position:relative;z-index:1;width:100%;min-height:44px;background:transparent;color:var(--text);font-size:16px;text-align:right}
+.date-wrap .date-ph{position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--tint);font-weight:600;font-size:16px;pointer-events:none}
+.date-wrap.has .date-ph{display:none}
+.date-wrap:not(.has) input{color:transparent}
+.lbl-ic{width:17px;height:17px;vertical-align:-3px;margin-right:6px;color:#E5484D}
+.due-chip{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding:1px 7px;border-radius:9px;background:rgba(229,72,77,.12);color:#E5484D;font-size:12px;font-weight:650;vertical-align:2px}
+.due-chip svg{width:12px;height:12px}
+.due-chip.off{background:var(--fill);color:var(--text2)}
+.al-row .s{white-space:normal}
+.al-day{display:block;flex:none}
+.al-day select{-webkit-appearance:none;appearance:none;width:76px;height:38px;border-radius:11px;border:1.5px solid var(--fill);background:var(--fill2);color:var(--text);font:inherit;font-size:15px;font-weight:650;text-align:center;text-align-last:center;padding:0 6px;direction:ltr}
+.al-day.al-none select{border-color:var(--orange);color:var(--orange)}
+.banner.ok-b{display:flex;align-items:center;gap:8px;justify-content:center;color:var(--green-ui)}
+.banner.ok-b svg{width:18px;height:18px}
 </style>
 </head>
 <body>
@@ -1252,6 +1268,12 @@ const Core = (() => {
     return out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   }
 
+  function nextDue(b, today) {
+    if (!b || !(+b.day >= 1)) return '';
+    if (!b.rec) return dayIn(b.m, b.day);
+    for (let k = 0, M = today.slice(0, 7); k < 36; k++, M = addM(M, 1)) { if (b.end && M > b.end) break; if (billActive(b, M) && dayIn(M, b.day) >= today) return dayIn(M, b.day); }
+    return dayIn(b.start > today.slice(0, 7) ? b.start : today.slice(0, 7), b.day);
+  }
   // arquivo .ics: eventos de dia inteiro no vencimento, com alerta no iPhone na véspera (e no dia)
   function buildICS(st, opts = {}) {
     const now = opts.now || new Date(), today = isoDate(now), M0 = today.slice(0, 7);
@@ -1273,8 +1295,12 @@ const Core = (() => {
       return A.flatMap(tr => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(title), 'TRIGGER:' + tr, 'END:VALARM']);
     };
     const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Financas app//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:' + esc(opts.calName || 'Finanças · vencimentos')];
-    let count = 0; const skipped = [];
+    let count = 0; const skipped = [], events = [];
     const ev = (uid, date, title, desc, rr, ex) => {
+      // assinatura: muda quando o dia, a regra ou o título mudam (não muda só porque o mês avançou)
+      const sig = (rr ? rr + '|' + (ex || []).join(',') : date) + '|' + title;
+      events.push({ uid, sig, title, date });
+      if (opts.filter && !opts.filter(uid, sig)) return;
       count++;
       L.push('BEGIN:VEVENT', 'UID:' + uid + '@financas-app', 'DTSTAMP:' + stamp, 'DTSTART;VALUE=DATE:' + D(date), 'DTEND;VALUE=DATE:' + D(addDays(date, 1)), 'SUMMARY:' + esc(title));
       if (rr) L.push('RRULE:' + rr);
@@ -1293,6 +1319,7 @@ const Core = (() => {
     }
     // contas por fora
     st.bills.forEach(b => {
+      if (b.alert === false) return;
       if (!(+b.day >= 1)) { if (b.rec ? (!b.end || b.end >= M0) : b.m >= M0) skipped.push(b.name); return; }
       if (!b.rec) {
         const dt = dayIn(b.m, b.day);
@@ -1305,15 +1332,14 @@ const Core = (() => {
         if (billActive(b, M) && dayIn(M, b.day) >= today) { first = M; break; }
       }
       if (!first) return;
-      const fixedV = !b.variable && (b.values || []).length <= 1 && !Object.keys(b.ov || {}).some(k => k >= first);
       const v = billVal(b, first);
       const until = b.end ? ';UNTIL=' + D(dayIn(b.end, lastDay(+b.end.slice(0, 4), +b.end.slice(5, 7)))) : '';
       const ex = Object.keys(b.skip || {}).filter(k => b.skip[k] && k > first && (!b.end || k <= b.end)).map(k => dayIn(k, b.day));
-      ev('bill-' + b.id, dayIn(first, b.day), 'Vence: ' + b.name + (fixedV && v > 0 ? ' (' + brl(v) + ')' : ''),
+      ev('bill-' + b.id, dayIn(first, b.day), 'Vence: ' + b.name,
         (b.category ? b.category + ' · ' : '') + (v > 0 ? 'Valor previsto em ' + mLabel(first) + ': ' + brl(v) + '. ' : '') + 'Conta por fora.', rule(b.day) + until, ex);
     });
     L.push('END:VCALENDAR');
-    return { ics: L.map(fold).join('\r\n') + '\r\n', count, skipped };
+    return { ics: L.map(fold).join('\r\n') + '\r\n', count, skipped, events };
   }
 
   /* ---------- patrimônio ---------- */
@@ -1817,7 +1843,7 @@ const Core = (() => {
     instCommitted, reserveSim, categorize, matchFixed, learnRule, parseDate, parseRows, parseCSV, parseText,
     DREAM_KINDS, FGTS_KINDS, dreamAssets, dreamUse, dreamMaxPct, dreamCalc, dreamTarget, dreamUsesFgts, fgtsFV, BEM_KINDS, maintStats, patrimony, cashEvents, cashflow, payDate, payLabel, shiftCount, shiftNet, shiftsIncome, shiftStats, INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
     readXlsx, buildPreview, findHeader, commitImport, invoiceForDate, SUMMARY_RE, REFUND_RE,
-    ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS
+    ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS, nextDue, dayIn
   };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
@@ -2608,7 +2634,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="group">${pf.items.length ? pf.items.map(i => {
         const b = i.b;
         const badges = [!b.rec ? '<span class="badge b-purple">só este mês</span>' : '', i.ov ? '<span class="badge b-blue">ajustado no mês</span>' : '', b.variable && !i.ov ? '<span class="badge">média</span>' : '', i.empty ? '<span class="badge b-orange">preencher</span>' : '', C.isFood(b) ? '<span class="badge b-green">VA paga</span>' : ''].join('');
-        return `<div class="row tap" data-act="bill-edit" data-arg="${b.id}"><button class="check ${i.paid ? 'on' : ''}" data-act="bill-paid" data-arg="${b.id}" aria-label="Marcar como pago">${ic('check')}</button><div class="main"><div class="t">${esc(b.name)}</div><div class="s ${i.abat ? 'wrap' : ''}">${i.abat ? `Do bolso${i.abVA ? ' · VA <span class="money">' + C.brl(i.abVA) + '</span>' : ''}${i.abCard ? ' · cartão <span class="money">' + C.brl(i.abCard) + '</span>' : ''}` : esc(b.category) + (b.note ? ' · ' + esc(b.note) : '')}</div>${badges ? `<div style="margin:4px 0 0 -4px">${badges}</div>` : ''}</div><div class="v"><span class="money ${i.empty ? 'warnc' : ''}">${C.brl(i.eff)}</span>${i.abat ? `<small class="money">de ${C.brl(i.v)}</small>` : ''}</div></div>`;
+        return `<div class="row tap" data-act="bill-edit" data-arg="${b.id}"><button class="check ${i.paid ? 'on' : ''}" data-act="bill-paid" data-arg="${b.id}" aria-label="Marcar como pago">${ic('check')}</button><div class="main"><div class="t">${esc(b.name)}${+b.day >= 1 ? `<span class="due-chip ${b.alert === false ? 'off' : ''}">${b.alert === false ? '' : ic('bell')}dia ${b.day}</span>` : ''}</div><div class="s ${i.abat ? 'wrap' : ''}">${i.abat ? `Do bolso${i.abVA ? ' · VA <span class="money">' + C.brl(i.abVA) + '</span>' : ''}${i.abCard ? ' · cartão <span class="money">' + C.brl(i.abCard) + '</span>' : ''}` : esc(b.category) + (b.note ? ' · ' + esc(b.note) : '')}</div>${badges ? `<div style="margin:4px 0 0 -4px">${badges}</div>` : ''}</div><div class="v"><span class="money ${i.empty ? 'warnc' : ''}">${C.brl(i.eff)}</span>${i.abat ? `<small class="money">de ${C.brl(i.v)}</small>` : ''}</div></div>`;
       }).join('') : '<div class="empty">Nenhuma conta neste mês.</div>'}</div>
       <p class="foot">Toque no círculo para marcar como pago. Toque na conta para editar: valor “só neste mês” (luz, água) ou “daqui pra frente”.</p>
       <div class="btn-row"><button class="btn tinted" data-act="bill-add">${ic('plus')}Nova conta</button><button class="btn gray" data-act="maint-add">${ic('tool')}Manutenção</button></div>
@@ -3256,48 +3282,90 @@ if (typeof module !== 'undefined') module.exports = Core;
     }).join('');
     return `<div class="card due-card"><div class="due-h"><span class="d-ic" style="background:#E5484D">${ic('bell')}</span><div class="due-t" style="flex:1">Vence em breve</div><button class="link" data-act="alerts">${st.settings.alertsSetup ? 'Avisos' : 'Avisar no iPhone'}</button></div>${rows}</div>`;
   }
-  function icsData() {
-    const a = AL();
-    return C.buildICS(st, { now: new Date(), hour: a.hour, before: a.days, sameDay: a.same, url: location.href.split('#')[0].split('?')[0] });
+  // o que já foi para o Calendário (para não duplicar quando gerar de novo)
+  function icsSent() {
+    const S = st.settings;
+    if (!S.icsSent) {
+      S.icsSent = {};
+      // versão anterior: quem já gerou o arquivo levou só a fatura do cartão
+      if (S.alertsSetup) { const r = icsRaw(); const c = r.events.find(e => e.uid === 'card-due'); if (c) S.icsSent[c.uid] = c.sig; }
+    }
+    return S.icsSent;
   }
-  function icsFile() {
-    const { ics } = icsData();
-    return new File([ics], 'Financas-vencimentos.ics', { type: 'text/calendar' });
+  function icsRaw(filter) {
+    const a = AL();
+    return C.buildICS(st, { now: new Date(), hour: a.hour, before: a.days, sameDay: a.same, url: location.href.split('#')[0].split('?')[0], filter });
+  }
+  const icsPendingFilter = () => { const sent = icsSent(); return (uid, sig) => sent[uid] !== sig; };
+  function icsMark(r) { const sent = icsSent(); r.events.forEach(e => { if (icsPendingFilter()(e.uid, e.sig) && r.count) sent[e.uid] = e.sig; }); st.settings.alertsSetup = C.isoDate(new Date()); save(); }
+  function icsOpenOnly(uid) {
+    const pend = icsPendingFilter();
+    const r = icsRaw((u2, sig) => u2 === uid && pend(u2, sig));
+    if (!r.count) return false;
+    const url = URL.createObjectURL(new Blob([r.ics], { type: 'text/calendar;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'Aviso-vencimento.ics'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 120000);
+    const sent = icsSent(); r.events.filter(e => e.uid === uid).forEach(e => { sent[e.uid] = e.sig; });
+    st.settings.alertsSetup = st.settings.alertsSetup || C.isoDate(new Date()); save();
+    return true;
   }
   function icsOpen() {
-    const r = icsData();
-    if (!r.count) { toast('Cadastre o dia de vencimento das contas primeiro', 'err'); return false; }
-    const blob = new Blob([r.ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const r = icsRaw(icsPendingFilter());
+    if (!r.count) { toast('Nada novo para mandar ao Calendário', 'err'); return false; }
+    const url = URL.createObjectURL(new Blob([r.ics], { type: 'text/calendar;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = 'Financas-vencimentos.ics'; a.rel = 'noopener';
     document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 120000);
-    st.settings.alertsSetup = C.isoDate(new Date()); save();
+    icsMark(r);
     return true;
   }
   async function icsShare() {
+    const r = icsRaw(icsPendingFilter());
+    if (!r.count) { toast('Nada novo para mandar ao Calendário', 'err'); return false; }
     try {
-      const f = icsFile();
-      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: 'Vencimentos' }); st.settings.alertsSetup = C.isoDate(new Date()); save(); return; }
-    } catch (e) { if (e && e.name === 'AbortError') return; }
-    icsOpen();
+      const f = new File([r.ics], 'Financas-vencimentos.ics', { type: 'text/calendar' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: 'Vencimentos' }); icsMark(r); return true; }
+    } catch (e) { if (e && e.name === 'AbortError') return false; }
+    return icsOpen();
   }
   function openAlerts() {
-    const a = AL();
+    const a = AL(), M0 = todayISO().slice(0, 7);
     const hours = [7, 8, 9, 10, 12, 14, 18, 20, 21];
-    const listHTML = () => {
-      const r = icsData(), M0 = todayISO().slice(0, 7);
-      const items = [];
-      if (st.settings.dueDay) items.push([ic('card'), 'var(--blue)', 'Fatura do cartão', 'todo dia ' + st.settings.dueDay]);
-      st.bills.filter(b => +b.day >= 1 && (b.rec ? (!b.end || b.end >= M0) : b.m >= M0)).forEach(b => items.push([ic('house2'), '#8A6A4B', esc(b.name), b.rec ? 'todo dia ' + b.day : 'dia ' + b.day + ' de ' + C.mLabel(b.m, true)]));
-      return `<div class="section-h">Vão para o Calendário (${items.length})</div>
-        <div class="group">${items.length ? items.map(([i, c, t1, s1]) => `<div class="row"><span class="av" style="background:${c}">${i}</span><div class="main"><div class="t">${t1}</div><div class="s">${s1}</div></div></div>`).join('') : '<div class="empty">Nenhuma conta com dia de vencimento.</div>'}</div>
-        ${r.skipped.length ? `<div class="banner" style="margin-top:10px">Sem dia de vencimento, não entram: ${esc(r.skipped.join(', '))}. <button class="link" data-x2="contas">Informar o dia</button></div>` : ''}`;
+    const uidOf = b => b.rec ? 'bill-' + b.id : 'bill-' + b.id + '-' + b.m;
+    const bills = st.bills.filter(b => b.rec ? (!b.end || b.end >= M0) : b.m >= M0)
+      .sort((x, y) => (+x.day >= 1) - (+y.day >= 1) || String(x.name).localeCompare(String(y.name), 'pt-BR'));
+    const state = () => {
+      const r = icsRaw(), sent = icsSent();
+      const by = {}; r.events.forEach(e => { by[e.uid] = sent[e.uid] === e.sig ? 'ok' : 'new'; });
+      return { by, pend: r.events.filter(e => sent[e.uid] !== e.sig).length, total: r.events.length };
     };
+    const subOf = (b, S) => {
+      if (!(+b.day >= 1)) return `<span style="color:var(--orange);font-weight:600">Falta o dia do vencimento</span>`;
+      if (b.alert === false) return 'Aviso desligado nesta conta';
+      const uid = uidOf(b), v = C.billVal(b, b.rec ? M0 : b.m);
+      const parts = [b.rec ? '' : C.mLabel(b.m, true), v > 0 ? C.brl(v) : '', S.by[uid] === 'ok' ? '<span style="color:var(--green-ui)">✓ no Calendário</span>' : S.by[uid] ? '<span style="color:var(--tint);font-weight:600">novo</span>' : ''].filter(Boolean);
+      return parts.join(' · ');
+    };
+    const cardSub = S => st.settings.dueDay ? (S.by['card-due'] === 'ok' ? '<span style="color:var(--green-ui)">✓ no Calendário</span>' : S.by['card-due'] ? '<span style="color:var(--tint);font-weight:600">novo</span>' : 'todo mês') : '<span style="color:var(--orange);font-weight:600">Falta o dia do vencimento</span>';
+    const dayBox = (attr, v) => `<label class="al-day ${+v >= 1 ? '' : 'al-none'}"><select ${attr} aria-label="Dia do vencimento">${dayOptions(v, 'Dia?')}</select></label>`;
+    const listHTML = S => `
+      <div class="group">
+        <div class="row al-row"><span class="av" style="background:var(--blue)">${ic('card')}</span><div class="main"><div class="t">Fatura do cartão</div><div class="s" id="al-s-card">${cardSub(S)}</div></div>${dayBox('data-cday="1"', st.settings.dueDay)}</div>
+        ${bills.map(b => `<div class="row al-row"><span class="av" style="background:#8A6A4B">${ic('house2')}</span><div class="main"><div class="t">${esc(b.name)}</div><div class="s" id="al-s-${b.id}">${subOf(b, S)}</div></div>${dayBox(`data-bday="${b.id}"`, +b.day >= 1 ? b.day : '')}</div>`).join('')}
+        <button class="row ind" data-x2="new"><span class="av" style="background:var(--tint)">${ic('plus')}</span><div class="main"><div class="t" style="color:var(--tint)">Nova conta</div><div class="s">Condomínio, plano de saúde, telefone…</div></div>${ic('chevR', 'chev')}</button>
+      </div>`;
+    const btnHTML = S => S.pend ? `<button class="btn block" data-x2="ics">${ic('cal')}Adicionar ao Calendário do iPhone${S.pend < S.total ? ` (${S.pend} ${S.pend === 1 ? 'novo' : 'novos'})` : ''}</button>
+        ${navigator.share ? `<div style="height:8px"></div><button class="btn gray block" data-x2="share">${ic('download')}Compartilhar ou salvar o arquivo</button>` : ''}`
+      : `<div class="banner ok-b">${ic('check')}Tudo já está no Calendário do iPhone.</div>`;
     const whenTxt = () => { const x = AL(); return `${x.days === 1 ? 'Na véspera' : x.days + ' dias antes'}, às ${x.hour}h${x.same ? `, e de novo no dia do vencimento` : ''}.`; };
+    const S0 = state();
     openSheet({
       title: 'Avisos de vencimento', full: true,
       html: `<div class="al-hero"><span class="d-ic" style="background:#E5484D">${ic('bell')}</span><div><b>Aviso na tela do iPhone</b><p class="note">O app coloca cada vencimento no Calendário do iPhone, com alerta. O aviso aparece na tela bloqueada mesmo com o app fechado.</p></div></div>
+        <div class="section-h">Contas e dia do vencimento</div>
+        <p class="foot" style="margin-top:-2px">Só entra no aviso a conta que tem o dia escolhido. Toque em <b>Dia?</b> ao lado de cada conta e escolha o dia.</p>
+        <div id="al-list">${listHTML(S0)}</div>
         <div class="section-h">Quando avisar</div>
         <div class="group">
           ${fieldsHTML([{ k: 'days', type: 'seg', value: String(a.days), options: [['1', '1 dia antes'], ['2', '2 dias'], ['3', '3 dias']] }])}
@@ -3305,26 +3373,40 @@ if (typeof module !== 'undefined') module.exports = Core;
           <div class="field sw"><label for="al-same">Avisar também no dia</label><span style="flex:1"></span><label class="switch"><input type="checkbox" id="al-same" ${a.same ? 'checked' : ''}><i></i></label></div>
         </div>
         <p class="foot" id="al-when">${whenTxt()}</p>
-        <div id="al-list">${listHTML()}</div>
-        <div style="height:14px"></div>
-        <button class="btn block" data-x2="ics">${ic('cal')}Adicionar ao Calendário do iPhone</button>
-        ${navigator.share ? `<div style="height:8px"></div><button class="btn gray block" data-x2="share">${ic('download')}Compartilhar ou salvar o arquivo</button>` : ''}
-        <div class="card note" style="margin-top:16px"><b>Como fica</b><ol style="margin:6px 0 0;padding-left:20px">
+        <div style="height:6px"></div>
+        <div id="al-btn">${btnHTML(S0)}</div>
+        <p class="foot" style="text-align:center"><button class="link" data-x2="resend">Mandar tudo de novo</button> (use se apagou os eventos do Calendário)</p>
+        <div class="card note" style="margin-top:12px"><b>Como fica</b><ol style="margin:6px 0 0;padding-left:20px">
           <li>Toque em <b>Adicionar ao Calendário do iPhone</b>.</li>
-          <li>O iPhone mostra os vencimentos: toque em <b>Adicionar Todos</b>. Se ele perguntar se quer baixar, toque em <b>Baixar</b> e abra o arquivo em Downloads.</li>
+          <li>O iPhone mostra os vencimentos: toque em <b>Adicionar Todos</b>. Se ele perguntar se quer baixar, toque em <b>Baixar</b> e abra o arquivo no app Arquivos → Downloads.</li>
           <li>Pronto: o alerta chega no horário escolhido, como qualquer evento do Calendário.</li></ol>
-          <p style="margin:8px 0 0">As contas mensais ficam repetindo todo mês. Se mudar um dia de vencimento, gere de novo e apague o evento antigo no Calendário, se ficar repetido.</p></div>
-        <p class="foot">Aqui no app, o Início mostra o que vence ${a.days === 1 ? 'hoje e amanhã' : 'nos próximos ' + a.days + ' dias'}, com o botão “Paguei”.</p>`,
+          <p style="margin:8px 0 0">Cadastrou conta nova ou preencheu um dia? Volte aqui e toque no botão de novo: vão só as novas, sem repetir as que já estão no Calendário.</p></div>`,
       onMount: (sh, close) => {
-        const upd = () => { $('#al-when', sh).textContent = whenTxt(); save(); };
+        const refresh = () => {
+          const S = state();
+          $('#al-s-card', sh).innerHTML = cardSub(S);
+          bills.forEach(b => { const el = $('#al-s-' + b.id, sh); if (el) el.innerHTML = subOf(b, S); });
+          $('#al-btn', sh).innerHTML = btnHTML(S);
+          $('#al-when', sh).textContent = whenTxt();
+        };
+        const upd = () => { save(); refresh(); };
         wireSegs(sh, (k, v) => { if (k === 'days') { st.settings.alertDays = +v; upd(); } });
         $('#al-h', sh).addEventListener('change', e => { st.settings.alertHour = +e.target.value; upd(); });
         $('#al-same', sh).addEventListener('change', e => { st.settings.alertSameDay = e.target.checked; upd(); });
+        sh.addEventListener('change', e => {
+          const t = e.target; if (!t.matches || !t.matches('[data-bday],[data-cday]')) return;
+          const d = parseInt(t.value), ok = d >= 1 && d <= 31;
+          if (t.dataset.cday) { if (ok) st.settings.dueDay = d; else { t.value = String(st.settings.dueDay || ''); return; } }
+          else { const b = st.bills.find(x => x.id === t.dataset.bday); if (b) { b.day = ok ? d : null; if (ok) b.alert = true; } }
+          t.closest('.al-day').classList.toggle('al-none', !ok);
+          upd();
+        });
         sh.addEventListener('click', e => {
           const b = e.target.closest('[data-x2]'); if (!b) return;
-          if (b.dataset.x2 === 'ics') { if (icsOpen()) toast('Abra o arquivo e toque em Adicionar Todos'); }
-          else if (b.dataset.x2 === 'share') icsShare();
-          else if (b.dataset.x2 === 'contas') { close(); ui.tab = 'porfora'; render(); window.scrollTo(0, 0); }
+          if (b.dataset.x2 === 'ics') { if (icsOpen()) { toast('Abra o arquivo e toque em Adicionar Todos'); refresh(); } }
+          else if (b.dataset.x2 === 'share') icsShare().then(ok => { if (ok) refresh(); });
+          else if (b.dataset.x2 === 'resend') { st.settings.icsSent = {}; st.settings.alertsSetup = st.settings.alertsSetup || C.isoDate(new Date()); save(); refresh(); toast('Na próxima vez, vão todos os vencimentos'); }
+          else if (b.dataset.x2 === 'new') { close(); setTimeout(() => editBill(null, () => setTimeout(openAlerts, 350), todayISO().slice(0, 7)), 320); }
         });
       },
       onClose: () => render()
@@ -4130,6 +4212,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   }
 
   /* ======================= FORMULÁRIOS ======================= */
+  const dayOptions = (sel, none = 'Escolher') => `<option value="" ${!(+sel >= 1) ? 'selected' : ''}>${none}</option>` + Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<option value="${d}" ${+sel === d ? 'selected' : ''}>Dia ${d}</option>`).join('');
   function fieldsHTML(fields) {
     return fields.map(f => {
       if (f.html) return f.html;
@@ -4210,34 +4293,53 @@ if (typeof module !== 'undefined') module.exports = Core;
   }
 
   /* ---------- contas por fora ---------- */
-  function editBill(id) {
-    const M = ui.M;
+  function editBill(id, after, mStart) {
+    const M = mStart || ui.M;
     const b = id ? st.bills.find(x => x.id === id) : null;
     const cur = b ? C.billVal(b, M) : '';
     const isRec = b ? b.rec : true;
+    const dueVal = b ? C.nextDue(b, todayISO()) : '';
     openSheet({
+      onClose: after,
       title: b ? b.name : 'Nova conta',
       html: `<div class="group">${fieldsHTML([
         { k: 'name', label: 'Nome', value: b ? b.name : '', ph: 'Ex.: Água' },
         { k: 'category', type: 'select', label: 'Categoria', options: catOptions(b ? b.category : 'Contas de consumo') },
         { k: 'v', label: 'Valor em ' + C.mLabel(M, true), money: true, value: cur, ph: '0,00' },
-        { k: 'day', label: 'Dia do vencimento', type: 'number', value: b && b.day ? b.day : '', ph: 'opcional', min: 1, max: 31 },
-        { k: 'rec', type: 'seg', value: isRec ? '1' : '0', options: [['1', 'Recorrente'], ['0', 'Só este mês (pontual)']] },
+        { k: 'rec', type: 'seg', value: isRec ? '1' : '0', options: [['1', 'Todo mês (recorrente)'], ['0', 'Só uma vez']] },
         { k: 'food', type: 'switch', label: 'Paga com o VA (alimentação)', value: b ? C.isFood(b) : false }
       ])}</div>
+      <div class="section-h">Vencimento e aviso</div>
+      <div class="group">
+        <div class="field" data-row="due"><label for="f-due">Data do vencimento</label><div class="date-wrap ${dueVal ? 'has' : ''}"><span class="date-ph">Escolher data</span><input id="f-due" name="due" type="date" value="${esc(dueVal)}"></div></div>
+        ${fieldsHTML([{ k: 'alert', type: 'switch', label: `${ic('bell', 'lbl-ic')}Avisar no iPhone`, value: b ? b.alert !== false : true }])}
+      </div>
+      <p class="foot" id="bl-due-note"></p>
       <div id="rec-opts" ${isRec ? '' : 'style="display:none"'}>
         ${b && b.rec ? `<div class="section-h">Ao mudar o valor</div><div class="group">${fieldsHTML([{ k: 'scope', type: 'seg', value: C.seriesHasOv(b, M) || b.variable ? 'mes' : 'diante', options: [['mes', 'Só neste mês'], ['diante', 'Daqui pra frente']] }])}</div>` : ''}
         <div class="section-h">Recorrência</div>
         <div class="group">${fieldsHTML([
-          { k: 'start', label: 'Início', type: 'month', value: b && b.rec ? b.start : M },
-          { k: 'end', label: 'Fim (opcional)', type: 'month', value: b && b.rec ? (b.end || '') : '' },
+          { k: 'start', label: 'Começa no mês', type: 'month', value: b && b.rec ? b.start : M },
+          { k: 'end', label: 'Termina no mês (opcional)', type: 'month', value: b && b.rec ? (b.end || '') : '' },
           { k: 'variable', type: 'switch', label: 'Valor varia (média)', value: b ? b.variable : false }
         ])}</div>
       </div>
       <div class="group" style="margin-top:12px">${fieldsHTML([{ k: 'note', label: 'Observação', value: b ? b.note : '', ph: 'opcional' }])}</div>
       ${b ? `<div class="btn-row"><button class="btn danger block" data-x2="del">${ic('trash')}Remover…</button></div>` : ''}`,
       onMount: (sh, close) => {
-        wireSegs(sh, (k, v) => { if (k === 'rec') $('#rec-opts', sh).style.display = v === '1' ? '' : 'none'; });
+        const note = () => {
+          const d = val(sh, 'due'), rec = val(sh, 'rec') === '1', on = !!val(sh, 'alert'), a = AL();
+          $('.date-wrap', sh).classList.toggle('has', !!d);
+          const stI = sh.querySelector('[name=start]');
+          if (!(b && b.rec) && d && stI && (!stI.value || d.slice(0, 7) < stI.value)) stI.value = d.slice(0, 7);
+          const when = `${a.days === 1 ? 'na véspera' : a.days + ' dias antes'}, às ${a.hour}h`;
+          $('#bl-due-note', sh).innerHTML = !d ? 'Escolha a data para o app poder avisar.'
+            : (rec ? `Vence todo dia <b>${+d.slice(8, 10)}</b>. Próximo: ${C.dateBR(d)}.` : `Vence só em <b>${C.dateBR(d)}</b>.`) + (on ? ` O iPhone avisa ${when}. Ao salvar, ele abre o Calendário para você tocar em <b>Adicionar</b>.` : ' Sem aviso no iPhone.');
+        };
+        wireSegs(sh, (k, v) => { if (k === 'rec') $('#rec-opts', sh).style.display = v === '1' ? '' : 'none'; note(); });
+        sh.addEventListener('change', e => { if (e.target.name === 'due' || e.target.name === 'alert') note(); });
+        sh.addEventListener('input', e => { if (e.target.name === 'due') note(); });
+        note();
         const del = sh.querySelector('[data-x2=del]');
         if (del) del.addEventListener('click', async () => {
           const opts = b.rec ? [{ label: `Pular só ${C.mLabel(M)}` }, { label: `Encerrar a partir de ${C.mLabel(M)}` }, { label: 'Excluir de todos os meses', destr: true }] : [{ label: 'Excluir conta', destr: true }];
@@ -4255,17 +4357,24 @@ if (typeof module !== 'undefined') module.exports = Core;
         if (!name) { toast('Informe o nome', 'err'); return false; }
         if (v == null || v < 0) { toast('Valor inválido', 'err'); return false; }
         const rec = val(sh, 'rec') === '1';
-        const dy = parseInt(val(sh, 'day'));
-        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim(), food: !!val(sh, 'food'), day: dy >= 1 && dy <= 31 ? dy : null };
+        const due = /^\d{4}-\d{2}-\d{2}$/.test(val(sh, 'due') || '') ? val(sh, 'due') : '';
+        const dy = due ? +due.slice(8, 10) : null, dueM = due ? due.slice(0, 7) : null;
+        const alertOn = !!val(sh, 'alert');
+        const common = { name, category: val(sh, 'category'), note: val(sh, 'note').trim(), food: !!val(sh, 'food'), day: dy, alert: alertOn };
+        let uidAfter = null;
+        const after = () => { if (alertOn && dy && uidAfter) { const r = icsOpenOnly(uidAfter); if (r) setTimeout(() => toast('Toque em Adicionar no Calendário para ativar o aviso'), 400); } };
         if (!rec) {
-          if (b && b.rec) { // converte em pontual para este mês: pula o mês e cria pontual
-            b.skip = b.skip || {}; b.skip[M] = true;
-            st.bills.push(Object.assign({ id: C.uid(), rec: false, m: M, v, paid: {}, variable: false, needsFill: false }, common));
-          } else if (b) Object.assign(b, common, { v, m: b.m || M });
-          else st.bills.push(Object.assign({ id: C.uid(), rec: false, m: M, v, paid: {} }, common));
-          commit('Conta salva'); return;
+          const m1 = dueM || (b && !b.rec && b.m) || M;
+          if (b && b.rec) { // converte em pontual: pula o mês e cria pontual
+            b.skip = b.skip || {}; b.skip[m1] = true;
+            const id = C.uid(); uidAfter = 'bill-' + id + '-' + m1;
+            st.bills.push(Object.assign({ id, rec: false, m: m1, v, paid: {}, variable: false, needsFill: false }, common));
+          } else if (b) { Object.assign(b, common, { v, m: m1 }); uidAfter = 'bill-' + b.id + '-' + m1; }
+          else { const id = C.uid(); uidAfter = 'bill-' + id + '-' + m1; st.bills.push(Object.assign({ id, rec: false, m: m1, v, paid: {} }, common)); }
+          commit('Conta salva'); after(); return;
         }
-        const start = val(sh, 'start') || M, end = val(sh, 'end') || null;
+        let start = val(sh, 'start') || M; const end = val(sh, 'end') || null;
+        if (!(b && b.rec) && dueM && dueM < start) start = dueM;
         const flags = { variable: val(sh, 'variable') };
         if (b && b.rec) {
           Object.assign(b, common, flags, { start, end });
@@ -4273,13 +4382,15 @@ if (typeof module !== 'undefined') module.exports = Core;
             if (val(sh, 'scope') === 'mes') { b.ov = b.ov || {}; b.ov[M] = v; } else C.seriesSetFrom(b, M, v);
           }
           if (v > 0) b.needsFill = false;
+          uidAfter = 'bill-' + b.id;
         } else if (b) { // pontual virando recorrente
           Object.assign(b, common, flags, { rec: true, start, end, values: [{ from: start, v }], ov: {}, skip: {} });
-          delete b.m; delete b.v;
+          delete b.m; delete b.v; uidAfter = 'bill-' + b.id;
         } else {
-          st.bills.push(Object.assign({ id: C.uid(), rec: true, start, end, values: [{ from: start, v }], ov: {}, skip: {}, paid: {}, needsFill: false }, common, flags));
+          const id = C.uid(); uidAfter = 'bill-' + id;
+          st.bills.push(Object.assign({ id, rec: true, start, end, values: [{ from: start, v }], ov: {}, skip: {}, paid: {}, needsFill: false }, common, flags));
         }
-        commit('Conta salva');
+        commit('Conta salva'); after();
       }
     });
   }
