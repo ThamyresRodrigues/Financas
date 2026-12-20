@@ -568,6 +568,7 @@ html[data-theme="dark"] .stepper button{color:var(--tint)}
 .date-wrap .date-ph{position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--tint);font-weight:600;font-size:16px;pointer-events:none}
 .date-wrap.has .date-ph{display:none}
 .date-wrap:not(.has) input{color:transparent}
+.ic14{width:14px;height:14px;vertical-align:-2px;margin-right:2px}
 .lbl-ic{width:17px;height:17px;vertical-align:-3px;margin-right:6px;color:#E5484D}
 .due-chip{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding:1px 7px;border-radius:9px;background:rgba(229,72,77,.12);color:#E5484D;font-size:12px;font-weight:650;vertical-align:2px}
 .due-chip svg{width:12px;height:12px}
@@ -727,6 +728,19 @@ const Core = (() => {
     [/LEROY|TELHANORTE|TOK ?STOK|MOBLY|CONSTRU/, ['Casa e Contas']],
     [/CLARO|\bVIVO\b|\bTIM\b|\bOI\b|NET SERVICOS|INTERNET|TELEFON/, ['Contas de consumo', 'Casa e Contas']]
   ];
+  // lojas e serviços com categoria própria: [regra, nomes aceitos (o primeiro que existir; senão cria o último), categoria genérica]
+  const STORES = [
+    [/UBER\s?\*?\s?EATS|UBEREATS|99\s?FOOD|IFOOD|\bIFD\b|RAPPI|AIQFOME|ZE DELIVERY|ZEDELIVERY|KEETA|DELIVERY/, ['Delivery'], 'Alimentação'],
+    [/\bUBER\b|UBER\s?\*|\b99\s?(APP|POP|TAXI|TECNOLOGIA|MOTO)\b|99APP|CABIFY|INDRIVE|\bTAXI\b/, ['Transporte / Uber', 'Uber', 'Uber e 99'], 'Transporte'],
+    [/AMAZON\s?PRIME|AMAZONPRIME|PRIME\s?VIDEO|PRIMEVIDEO|NETFLIX|SPOTIFY|DISNEY|STAR\s?PLUS|\bHBO\b|HBOMAX|MAX\.COM|GLOBOPLAY|PARAMOUNT|CRUNCHYROLL|DEEZER|YOUTUBE|APPLE\s?TV|TELECINE|\bMUBI\b|\bDAZN\b|PREMIERE|TWITCH/, ['Streaming'], 'Assinaturas'],
+    [/AMAZON|AMZN/, ['Amazon'], 'Compras online'],
+    [/SHOPEE/, ['Shopee'], 'Compras online'],
+    [/SHEIN/, ['Shein'], 'Compras online'],
+    [/MERCADO\s?LIVRE|MERCADOLIVRE|\bMELI\b/, ['Mercado Livre'], 'Compras online'],
+    [/ALIEXPRESS|ALIPAY/, ['AliExpress'], 'Compras online'],
+    [/\bTEMU\b/, ['Temu'], 'Compras online']
+  ];
+  const FOOD_STORE = /RESTAUR|LANCHONETE|PIZZ|BURGER|PADARIA|PANIFIC|\bCAFE\b|CAFETERIA|SUPERMERC|\bMERCADO\b(?! ?LIVRE| ?PAGO)|MERCADINHO|ATACAD|HORTIFRUTI|SACOLAO|ACOUGUE|EMPORIO|SUSHI|MCDONALD|BURGER KING|SUBWAY|STARBUCKS|ASSAI|ATACADAO|CARREFOUR|PAO DE ACUCAR|DIA BRASIL|BIG BOX|DONA DE CASA|SUPER ADEGA|CHURRASC|SORVET|DOCERIA|CONFEITARIA|OUTBACK|COCO BAMBU|GIRAFFAS|SPOLETO|BOBS|HABIB/;
   const DEFAULT_CATS = ['Alimentação', 'Delivery', 'Transporte', 'Moradia', 'Contas de consumo', 'Casa e Contas', 'Compras online', 'Assinaturas', 'Saúde', 'Seguros', 'Esportes', 'Educação', 'Lazer', 'Vestuário', 'Eletrônicos', 'Infantil', 'Pets', 'Viagem', 'Serviços domésticos', 'Manutenção', 'Outros'];
 
   /* ---------- estado ---------- */
@@ -1381,12 +1395,21 @@ const Core = (() => {
   }
 
   /* ---------- categorização ---------- */
-  function categorize(st, desc) {
+  function categorize(st, desc, opts = {}) {
     const N = norm(desc);
-    const rules = st.rules.slice().sort((a, b) => b.p.length - a.p.length);
-    for (const r of rules) if (r.p && N.includes(r.p)) return { cat: r.cat, by: 'regra' };
-    const f = matchFixed(st, desc);
-    if (f) return { cat: f.category, by: 'fixo' };
+    const cats = st.settings.categories;
+    if (!opts.noRules) {
+      const rules = st.rules.slice().sort((a, b) => b.p.length - a.p.length);
+      for (const r of rules) if (r.p && N.includes(r.p)) return { cat: r.cat, by: 'regra' };
+      const f = matchFixed(st, desc);
+      if (f) return { cat: f.category, by: 'fixo' };
+    }
+    // categoria por loja (Uber, Shopee, Amazon, Shein, Streaming…): usa a que existir ou cria
+    const byStore = opts.storeCats != null ? opts.storeCats : st.settings.storeCats !== false;
+    if (byStore) {
+      for (const [re, names] of STORES) if (re.test(N)) { const c = names.find(x => cats.includes(x)) || names[names.length - 1]; return { cat: c, by: 'auto', isNew: !cats.includes(c) }; }
+      if (FOOD_STORE.test(N)) return { cat: 'Alimentação', by: 'auto', isNew: !cats.includes('Alimentação') };
+    }
     for (const [re, cands] of BUILTIN) {
       if (re.test(N)) {
         const c = cands.find(x => st.settings.categories.includes(x));
@@ -1394,6 +1417,21 @@ const Core = (() => {
       }
     }
     return { cat: st.settings.categories.includes('Outros') ? 'Outros' : st.settings.categories[st.settings.categories.length - 1], by: 'padrão' };
+  }
+  function recategorize(st) {
+    let n = 0; const created = [];
+    const fix = (desc, cur) => {
+      const now = categorize(st, desc);
+      if (now.by !== 'auto' || now.cat === cur) return cur;
+      const before = categorize(st, desc, { storeCats: false, noRules: true }).cat;
+      const generic = ['Outros', 'Compras online', 'Assinaturas', 'Transporte', 'Casa e Contas'];
+      if (cur !== before && !generic.includes(cur)) return cur;   // foi mudada à mão: não mexe
+      if (!st.settings.categories.includes(now.cat)) { st.settings.categories.push(now.cat); created.push(now.cat); }
+      n++; return now.cat;
+    };
+    st.tx.forEach(t => { if (t.type !== 'fixo') t.cat = fix(t.desc, t.cat); });
+    st.inst.forEach(i => { i.category = fix(i.desc, i.category); });
+    return { n, created };
   }
   function matchFixed(st, desc) {
     const N = norm(desc);
@@ -1835,6 +1873,7 @@ const Core = (() => {
         const i = ensureInst(st, { desc: r.desc, v: r.v, t: r.t, n: r.n, c: r.c, cat: r.cat }, inv);
         tx.instId = i.id; tx.n = r.n; tx.t = r.t;
       } else if (r.type === 'parc') tx.type = 'var';
+      if (r.cat && !st.settings.categories.includes(r.cat)) st.settings.categories.push(r.cat);
       st.tx.push(tx); added++;
       if (r.c && /^\d{4}$/.test(r.c) && !st.settings.cards.some(c => c.final === r.c)) st.settings.cards.push({ final: r.c, name: 'Cartão' });
     });
@@ -1856,7 +1895,7 @@ const Core = (() => {
     instCommitted, reserveSim, categorize, matchFixed, learnRule, parseDate, parseRows, parseCSV, parseText,
     DREAM_KINDS, FGTS_KINDS, dreamAssets, dreamUse, dreamMaxPct, dreamCalc, dreamTarget, dreamUsesFgts, fgtsFV, BEM_KINDS, maintStats, patrimony, cashEvents, cashflow, payDate, payLabel, shiftCount, shiftNet, shiftsIncome, shiftStats, INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
     readXlsx, buildPreview, findHeader, commitImport, invoiceForDate, SUMMARY_RE, REFUND_RE,
-    ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS, nextDue, dayIn, cardPayDate, cardPaidIn
+    recategorize, ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS, nextDue, dayIn, cardPayDate, cardPaidIn
   };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
@@ -2873,7 +2912,8 @@ if (typeof module !== 'undefined') module.exports = Core;
           <li>Acha o cabeçalho (data / lançamento / valor) e as seções por cartão (“final 1234”).</li>
           <li>Reconhece “Parcela X de Y” e “XX/YY” no fim da descrição e cria a projeção das parcelas futuras.</li>
           <li>Descarta resumos: fatura anterior, pagamentos, “pagamento com saldo”, subtotal, total e a seção de próximas faturas.</li>
-          <li>Categoriza pelas suas regras; quando você muda uma categoria na prévia, a loja é lembrada nas próximas importações.</li>
+          <li>Separa sozinho por loja: Uber e 99, Delivery, Alimentação, Shopee, Amazon, Shein, Mercado Livre e Streaming. A categoria é criada na primeira compra, e dá para desligar em Ajustes.</li>
+          <li>Quando você muda uma categoria na prévia, a loja é lembrada nas próximas importações.</li>
         </ul></div>`;
     }
     const I = ui.imp, rows = I.rows;
@@ -2901,7 +2941,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     const I = ui.imp, sel = I.rows.filter(r => r.ok), soma = sumv(sel.map(r => r.v));
     const types = { parc: 0, fixo: 0, var: 0 }; sel.forEach(r => { types[r.type] = (types[r.type] || 0) + 1; });
     return `<div class="hero"><div class="label">Soma da prévia (marcadas)</div><div class="big" style="font-size:30px">${money(soma)}</div>
-      <div class="meta">${sel.length} itens · ${types.parc} parcelados · ${types.fixo} fixos · ${types.var} variáveis</div></div>
+      <div class="meta">${sel.length} itens · ${types.parc} parcelados · ${types.fixo} fixos · ${types.var} variáveis</div>${(() => { const nw = [...new Set(sel.map(r => r.cat).filter(c => c && !st.settings.categories.includes(c)))]; return nw.length ? `<div class="meta">${ic('wand', 'ic14')} Categorias novas: <b>${esc(nw.join(', '))}</b></div>` : ''; })()}</div>
       <div class="group" style="box-shadow:none;margin-top:12px;background:var(--card2)"><div class="field" style="background:transparent"><label>Subtotal oficial da fatura</label><input id="imp-off" inputmode="decimal" placeholder="opcional" value="${esc(I.official === '' || I.official == null ? '' : (typeof I.official === 'number' ? C.num2(I.official) : I.official))}"></div></div>
       <div id="imp-diff">${impDiff()}</div>`;
   }
@@ -4983,6 +5023,12 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="section-h">Regras de categorização<button data-sx="rule-add">Nova regra</button></div>
       <div class="group">${st.rules.length ? st.rules.slice().sort((a, b) => a.p < b.p ? -1 : 1).map(rr => `<button class="row" data-sx="rule-edit" data-id="${rr.id}"><div class="main"><div class="t">${esc(rr.p)}</div><div class="s">→ ${esc(rr.cat)}</div></div>${ic('chevR', 'chev')}</button>`).join('') : '<div class="empty">Nenhuma regra ainda. Ao mudar a categoria de uma loja (na prévia ou num lançamento), a regra é criada aqui.</div>'}</div>
       <p class="foot">Se a descrição contém o texto da regra, a categoria é aplicada. Regras mais longas têm prioridade.</p>
+      <div class="section-h">Categorias automáticas</div>
+      <div class="group">
+        <div class="field sw"><label for="s-store">Separar por loja</label><span style="flex:1"></span><label class="switch"><input type="checkbox" id="s-store" data-s="storeCats" ${S0.storeCats !== false ? 'checked' : ''}><i></i></label></div>
+        <button class="row" data-sx="recat"><span class="av" style="background:var(--tint)">${ic('wand')}</span><div class="main"><div class="t">Organizar faturas já importadas</div><div class="s">Aplica as categorias por loja no que já está no app</div></div></button>
+      </div>
+      <p class="foot">Ligado: ao importar, Uber e 99, iFood (Delivery), mercado e restaurantes (Alimentação), Shopee, Amazon, Shein, Mercado Livre, AliExpress, Temu e Streaming (Netflix, Spotify, Disney, Max, Prime Video, Globoplay…) ganham categoria própria. A categoria é criada na primeira compra. Desligado: ficam em Compras online, Transporte e Assinaturas. O que você muda à mão vira regra e sempre vale primeiro.</p>
       <div class="section-h">Categorias</div>
       <div class="card"><div class="chips-row" style="margin:0">${S0.categories.map((c, i) => `<span class="pill">${esc(c)}<button data-sx="cat-del" data-i="${i}" aria-label="Remover" style="color:var(--text2);display:inline-grid">${ic('x')}</button></span>`).join('')}</div>
         <div class="search" style="margin:12px 0 0">${ic('plus')}<input id="new-cat" placeholder="Nova categoria"><button class="link" data-sx="cat-add">Adicionar</button></div></div>
@@ -5039,6 +5085,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       if (t.dataset.rate) { const v = C.parseMoney(t.value); S0().rates[t.dataset.rate] = isNaN(v) ? null : v; save(); return; }
       if (t.dataset.card != null) { S0().cards[+t.dataset.card].name = t.value.trim(); save(); return; }
       if (t.dataset.s === 'privacy') { S0().privacy = t.checked; refresh(); return; }
+      if (t.dataset.s === 'storeCats') { S0().storeCats = t.checked; save(); return; }
       if (t.id === 'bk-file' && t.files[0]) { t.files[0].text().then(applyBackup); t.value = ''; }
     });
     sh.addEventListener('click', async e => {
@@ -5054,6 +5101,10 @@ if (typeof module !== 'undefined') module.exports = Core;
         if (!S0().cards.some(c => c.final === f)) S0().cards.push({ final: f, name: n });
         refresh();
       } else if (a === 'card-del') { S0().cards.splice(+b.dataset.i, 1); refresh(); }
+      else if (a === 'recat') {
+        const r = C.recategorize(st); save(); refresh(); render();
+        toast(r.n ? `${plural(r.n, 'compra organizada', 'compras organizadas')}${r.created.length ? ' · nova: ' + r.created.join(', ') : ''}` : 'Nada para mudar: já está tudo organizado');
+      }
       else if (a === 'cat-add') { const v = $('#new-cat', sh).value.trim(); if (v && !S0().categories.includes(v)) S0().categories.push(v); refresh(); }
       else if (a === 'cat-del') {
         const c = S0().categories[+b.dataset.i];
