@@ -573,6 +573,7 @@ html[data-theme="dark"] .stepper button{color:var(--tint)}
 .due-chip svg{width:12px;height:12px}
 .due-chip.off{background:var(--fill);color:var(--text2)}
 .al-row .s{white-space:normal}
+.al-row .al-re{font-size:12.5px;font-weight:500;padding:0}
 .al-day{display:block;flex:none}
 .al-day select{-webkit-appearance:none;appearance:none;width:76px;height:38px;border-radius:11px;border:1.5px solid var(--fill);background:var(--fill2);color:var(--text);font:inherit;font-size:15px;font-weight:650;text-align:center;text-align-last:center;padding:0 6px;direction:ltr}
 .al-day.al-none select{border-color:var(--orange);color:var(--orange)}
@@ -966,25 +967,35 @@ const Core = (() => {
     return r2(c.piso + ceil);
   }
 
+  // quando a fatura do mês M sai da conta: no vencimento ou, para quem paga adiantado, no dia escolhido antes dele
+  function cardPayDate(st, M) {
+    const due = dayIn(M, st.settings.dueDay || 5), pd = +st.settings.cardPayDay;
+    if (!(pd >= 1)) return due;
+    const same = dayIn(M, pd);
+    return same <= due ? same : dayIn(addM(M, -1), pd);
+  }
+  // fatura paga com o dinheiro do mês M (pagando adiantado, é a do mês seguinte)
+  function cardPaidIn(st, M) { const n = addM(M, 1); return cardPayDate(st, n).slice(0, 7) === M ? n : M; }
   function month(st, M, sc = 'teto', opts = {}) {
     const inc = income(st, M);
     const c = card(st, M);
     const pf = porFora(st, M);
-    const cardV = cardScenario(st, M, sc, Object.assign({ c }, opts));
+    const F = cardPaidIn(st, M), cF = F === M ? c : card(st, F);
+    const cardV = cardScenario(st, F, sc, Object.assign({ c: cF }, opts));
     const desp = r2(cardV + pf.total);
-    return { M, inc, c, pf, cardV, desp, saldo: r2(inc.total - desp), pct: inc.total > 0 ? desp / inc.total : null };
+    return { M, inc, c, pf, cardV, cardM: F, cardPay: cardPayDate(st, F), desp, saldo: r2(inc.total - desp), pct: inc.total > 0 ? desp / inc.total : null };
   }
 
   function projection(st, start, n, opts = {}) {
     const rv = ritmoVar(st);
     const rows = [];
     for (let k = 0; k < n; k++) {
-      const M = addM(start, k);
-      const c = card(st, M);
+      const M = addM(start, k), F = cardPaidIn(st, M);
+      const c = card(st, F);
       const pf = porFora(st, M);
       const inc = income(st, M);
       const o = { c, ceiling: opts.ceiling, ritmo: rv };
-      const piso = cardScenario(st, M, 'piso', o), teto = cardScenario(st, M, 'teto', o), ritmo = cardScenario(st, M, 'ritmo', o);
+      const piso = cardScenario(st, F, 'piso', o), teto = cardScenario(st, F, 'teto', o), ritmo = cardScenario(st, F, 'ritmo', o);
       rows.push({
         M, hasReal: c.hasReal, entradas: inc.total, porFora: pf.total, parcelas: c.parcelas, fixos: c.fixos,
         cardPiso: piso, cardTeto: teto, cardRitmo: ritmo,
@@ -1219,8 +1230,9 @@ const Core = (() => {
       ev.push({ id: 'sh:' + i.T.id + ':' + M, kind: 'in', type: 'shift', ref: i.T.id, label: i.T.place || i.T.name, sub: (Math.round(i.n * 10) / 10).toLocaleString('pt-BR') + ' × ' + i.T.name + (i.src === 'real' ? '' : i.src === 'media' ? ' (média)' : i.src === 'escala' ? ' (escala prevista)' : ''), v: i.net, date: i.pay, done: inc.shifts.rec, src: i.src, M });
     });
     inc.extras.forEach(e => ev.push({ id: 'ex:' + e.id, kind: 'in', type: 'extra', ref: e.id, label: e.desc || e.type, sub: e.type, v: e.v, date: dayIn(M, e.day), done: e.st === 'recebido', M }));
-    const cv = cardScenario(st, M, sc || 'teto');
-    if (cv > 0) ev.push({ id: 'card:' + M, kind: 'out', type: 'card', label: 'Fatura do cartão', sub: card(st, M).hasReal ? 'Fatura de ' + mLabel(M) : 'Previsão da fatura de ' + mLabel(M), v: cv, date: dayIn(M, st.settings.dueDay || 5), done: false, M });
+    const F = cardPaidIn(st, M), cv = cardScenario(st, F, sc || 'teto');
+    const due = dayIn(F, st.settings.dueDay || 5), pdate = cardPayDate(st, F);
+    if (cv > 0) ev.push({ id: 'card:' + F, kind: 'out', type: 'card', label: 'Fatura do cartão', sub: (card(st, F).hasReal ? 'Fatura de ' : 'Previsão da fatura de ') + mLabel(F) + (pdate !== due ? ' · você paga antes (vence ' + dateBR(due) + ')' : ''), v: cv, date: pdate, due, done: false, M: F });
     porFora(st, M).items.forEach(i => { if (i.eff > 0) ev.push({ id: 'bill:' + i.b.id + ':' + M, kind: 'out', type: 'bill', ref: i.b.id, label: i.b.name, sub: i.b.category + (i.abVA ? ' · VA cobre ' + brl(i.abVA) : ''), v: i.eff, date: dayIn(M, i.b.day), done: i.paid, M }); });
     return ev;
   }
@@ -1258,11 +1270,12 @@ const Core = (() => {
     const seen = new Set(), out = [];
     for (let M = addM(today.slice(0, 7), -1); M <= until.slice(0, 7); M = addM(M, 1)) {
       cashEvents(st, M, 'teto').forEach(e => {
-        if (e.kind !== 'out' || !e.date || e.done || seen.has(e.id)) return;
-        if (e.date > until || e.date < from) return;
-        if (e.type === 'card' && e.date < today) return;
+        const early = e.type === 'card' && e.due && e.date !== e.due, d = early ? e.date : (e.due || e.date);
+        if (e.kind !== 'out' || !d || e.done || seen.has(e.id)) return;
+        if (d > until || d < from) return;
+        if (e.type === 'card' && d < today) return;
         seen.add(e.id);
-        out.push({ id: e.id, type: e.type, ref: e.ref, label: e.label, v: e.v, date: e.date, M: e.M, days: daysBetween(today, e.date) });
+        out.push({ id: e.id, type: e.type, ref: e.ref, label: e.label, v: e.v, date: d, M: e.M, days: daysBetween(today, d), pay: early });
       });
     }
     return out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
@@ -1843,7 +1856,7 @@ const Core = (() => {
     instCommitted, reserveSim, categorize, matchFixed, learnRule, parseDate, parseRows, parseCSV, parseText,
     DREAM_KINDS, FGTS_KINDS, dreamAssets, dreamUse, dreamMaxPct, dreamCalc, dreamTarget, dreamUsesFgts, fgtsFV, BEM_KINDS, maintStats, patrimony, cashEvents, cashflow, payDate, payLabel, shiftCount, shiftNet, shiftsIncome, shiftStats, INV_TYPES, IDX_LABEL, liqGroup, assetRate, rateLabel, invTotals, invFlow, applyMove, revertMove, snapshot, invProject, goalProgress,
     readXlsx, buildPreview, findHeader, commitImport, invoiceForDate, SUMMARY_RE, REFUND_RE,
-    ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS, nextDue, dayIn
+    ocrClean, pdfLines, parseOFX, readDocxText, htmlText, unzipIndex, dueSoon, buildICS, nextDue, dayIn, cardPayDate, cardPaidIn
   };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
@@ -2354,7 +2367,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="card hero">
         ${inc.total > 0 ? `<div class="label">Sobra ${c.hasReal ? 'projetada' : 'estimada'} de ${C.mLabel(M)} (entradas − gastos do mês)</div>
         <div class="big ${m.saldo >= 0 ? 'pos' : 'neg'}">${money(m.saldo)}</div>
-        <div class="meta">Entradas ${money(inc.total)} − Cartão ${money(m.cardV)} − Por fora ${money(pf.total)}${pf.abVA ? ` <span class="muted">(VA cobriu ${money(pf.abVA)} da alimentação)</span>` : ''}</div>
+        <div class="meta">Entradas ${money(inc.total)} − Cartão${m.cardM !== M ? ` <span class="muted">(fatura ${C.mLabel(m.cardM, true)}, paga em ${dShort(m.cardPay)})</span>` : ''} ${money(m.cardV)} − Por fora ${money(pf.total)}${pf.abVA ? ` <span class="muted">(VA cobriu ${money(pf.abVA)} da alimentação)</span>` : ''}</div>
         ${inc.va > 0 && !pf.abVA ? `<div class="banner">O VA de ${money(inc.va)} não está abatendo nenhuma conta. <button class="link" data-act="goto" data-arg="porfora">Ver em Por fora</button></div>` : ''}
         ${st.inv.plan.monthly > 0 ? `<div class="meta">Após o aporte planejado de ${money(st.inv.plan.monthly)}: <b class="money ${m.saldo - st.inv.plan.monthly >= 0 ? 'pos' : 'neg'}">${C.brl(m.saldo - st.inv.plan.monthly)}</b></div>` : ''}` : `<div class="label">Despesas ${c.hasReal ? 'projetadas' : 'estimadas'} do mês</div>
         <div class="big">${money(m.desp)}</div>
@@ -2377,7 +2390,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       </div>
       <div class="kpis">
         <button class="kpi" data-act="goto" data-arg="entradas"><div class="k-top"><span class="k-ic" style="background:#28A745">${ic('inbox')}</span>Entradas</div><div class="k-val money">${C.brl(inc.total)}</div><div class="k-sub">${inc.total ? `Recebido <span class="money">${C.brl(inc.received)}</span> · a receber <span class="money">${C.brl(inc.pending)}</span>` : `<span class="warnc">${isMed() ? 'Plantões não informados' : 'Salário não informado'}</span>`}</div></button>
-        <button class="kpi" data-act="goto" data-arg="fatura"><div class="k-top"><span class="k-ic" style="background:var(--blue)">${ic('card')}</span>Fatura do cartão</div><div class="k-val money">${C.brl(m.cardV)}</div><div class="k-sub"><span class="badge ${c.hasReal ? 'b-blue' : 'b-purple'}" style="margin:0 4px 0 0">${c.hasReal ? 'real' : 'proj.'}</span><span class="money">${esc(cardSub)}</span></div></button>
+        <button class="kpi" data-act="goto" data-arg="fatura"><div class="k-top"><span class="k-ic" style="background:var(--blue)">${ic('card')}</span>Fatura do cartão</div><div class="k-val money">${C.brl(C.cardScenario(st, M, 'teto', { c }))}</div><div class="k-sub"><span class="badge ${c.hasReal ? 'b-blue' : 'b-purple'}" style="margin:0 4px 0 0">${c.hasReal ? 'real' : 'proj.'}</span><span class="money">${esc(cardSub)}</span></div></button>
         <button class="kpi" data-act="goto" data-arg="porfora"><div class="k-top"><span class="k-ic" style="background:#A2845E">${ic('home')}</span>Gastos por fora</div><div class="k-val money">${C.brl(pf.total)}</div><div class="k-sub">Pagos <span class="money">${C.brl(pf.paid)}</span> de <span class="money">${C.brl(pf.total)}</span></div><div class="meter"><i style="width:${pf.total ? Math.min(100, pf.paid / pf.total * 100) : 0}%;background:var(--green-ui)"></i></div></button>
         ${(() => { const P = C.patrimony(st); return `<button class="kpi" data-act="goto" data-arg="patrimonio"><div class="k-top"><span class="k-ic" style="background:#30B0C7">${ic('building')}</span>Patrimônio</div><div class="k-val money">${C.brl(P.net)}</div><div class="k-sub">${P.gross ? `Bens, investimentos e FGTS` : 'Cadastre bens e investimentos'}</div></button>`; })()}
         <button class="kpi" data-act="goto" data-arg="invest"><div class="k-top"><span class="k-ic" style="background:#5856D6">${ic('upload')}</span>Investido no mês</div><div class="k-val money">${C.brl(fl.net)}</div><div class="k-sub">${st.inv.plan.monthly ? `Plano <span class="money">${C.brl(st.inv.plan.monthly)}</span>/mês` : 'Sem plano de aporte'}</div></button>
@@ -3260,6 +3273,25 @@ if (typeof module !== 'undefined') module.exports = Core;
       </div>`;
   };
 
+  /* ---------- QUANDO A FATURA SAI DA CONTA ---------- */
+  function editCardPay() {
+    const S = st.settings, due = S.dueDay || 5, cur = +S.cardPayDay >= 1 ? +S.cardPayDay : null;
+    const ex = d => { const F = C.addM(todayISO().slice(0, 7), 1); const tmp = { settings: { dueDay: due, cardPayDay: d } }; return `a fatura que vence ${C.dateBR(C.dayIn(F, due))} sai da conta em ${C.dateBR(C.cardPayDate(tmp, F))}`; };
+    openSheet({
+      title: 'Pagamento da fatura', saveLabel: 'Salvar',
+      html: `<p class="note" style="margin:4px 2px 12px">A fatura vence todo dia <b>${due}</b>. Se você costuma pagar antes, por exemplo no dia em que recebe, o app tira o dinheiro da conta nesse dia. Assim o Dia a dia e a sobra do mês mostram o que você tem de verdade.</p>
+        <div class="group">${fieldsHTML([{ k: 'mode', type: 'seg', value: cur ? 'early' : 'due', options: [['due', 'No vencimento'], ['early', 'Antes, num dia fixo']] }])}
+          <div class="field" id="cp-day" ${cur ? '' : 'style="display:none"'}><label for="cp-d">Pago todo dia</label><select id="cp-d">${Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<option value="${d}" ${(cur || 25) === d ? 'selected' : ''}>Dia ${d}</option>`).join('')}</select></div>
+        </div>
+        <p class="foot" id="cp-ex"></p>`,
+      onMount: sh => {
+        const upd = () => { const early = val(sh, 'mode') === 'early'; $('#cp-day', sh).style.display = early ? '' : 'none'; $('#cp-ex', sh).textContent = early ? 'Exemplo: ' + ex(+$('#cp-d', sh).value) + '.' : `A fatura sai da conta no próprio vencimento, dia ${due}.`; };
+        wireSegs(sh, upd); $('#cp-d', sh).addEventListener('change', upd); upd();
+      },
+      save: sh => { st.settings.cardPayDay = val(sh, 'mode') === 'early' ? +$('#cp-d', sh).value : null; commit('Pagamento da fatura salvo'); }
+    });
+  }
+
   /* ---------- AVISOS DE VENCIMENTO ---------- */
   const AL = () => { const S = st.settings; return { days: S.alertDays == null ? 1 : +S.alertDays, hour: S.alertHour == null ? 9 : +S.alertHour, same: S.alertSameDay !== false }; };
   function alertsSub() {
@@ -3278,18 +3310,16 @@ if (typeof module !== 'undefined') module.exports = Core;
     const rows = list.map(e => {
       const late = e.days < 0, col = late ? 'var(--red)' : e.days === 0 ? 'var(--orange)' : 'var(--text2)';
       const btn = e.type === 'bill' ? `<button class="btn sm ${late ? '' : 'tinted'}" data-act="due-paid" data-arg="${esc(e.ref + '|' + e.M)}">Paguei</button>` : `<button class="btn sm gray" data-act="due-card" data-arg="${esc(e.M)}">Ver</button>`;
-      return `<div class="due-row"><span class="av" style="background:${e.type === 'card' ? 'var(--blue)' : '#8A6A4B'}">${ic(e.type === 'card' ? 'card' : 'house2')}</span><div class="main"><div class="l1"><span class="t">${esc(e.type === 'card' ? 'Fatura ' + C.mLabel(e.M, true) : e.label)}</span><b class="money">${C.brl(e.v)}</b></div><div class="s" style="color:${col}">${late ? ic('alert') : ''}${dueWhen(e.days)} · ${dShort(e.date)}</div></div>${btn}</div>`;
+      return `<div class="due-row"><span class="av" style="background:${e.type === 'card' ? 'var(--blue)' : '#8A6A4B'}">${ic(e.type === 'card' ? 'card' : 'house2')}</span><div class="main"><div class="l1"><span class="t">${esc(e.type === 'card' ? 'Fatura ' + C.mLabel(e.M, true) : e.label)}</span><b class="money">${C.brl(e.v)}</b></div><div class="s" style="color:${col}">${late ? ic('alert') : ''}${e.pay ? (e.days === 0 ? 'você paga hoje' : e.days === 1 ? 'você paga amanhã' : 'você paga em ' + e.days + ' dias') : dueWhen(e.days)} · ${dShort(e.date)}</div></div>${btn}</div>`;
     }).join('');
     return `<div class="card due-card"><div class="due-h"><span class="d-ic" style="background:#E5484D">${ic('bell')}</span><div class="due-t" style="flex:1">Vence em breve</div><button class="link" data-act="alerts">${st.settings.alertsSetup ? 'Avisos' : 'Avisar no iPhone'}</button></div>${rows}</div>`;
   }
   // o que já foi para o Calendário (para não duplicar quando gerar de novo)
   function icsSent() {
     const S = st.settings;
-    if (!S.icsSent) {
-      S.icsSent = {};
-      // versão anterior: quem já gerou o arquivo levou só a fatura do cartão
-      if (S.alertsSetup) { const r = icsRaw(); const c = r.events.find(e => e.uid === 'card-due'); if (c) S.icsSent[c.uid] = c.sig; }
-    }
+    if (!S.icsSent) S.icsSent = {};
+    // correção: a fatura tinha sido dada como enviada sem ter ido para o Calendário
+    if (!S.icsFix1) { delete S.icsSent['card-due']; S.icsFix1 = true; save(); }
     return S.icsSent;
   }
   function icsRaw(filter) {
@@ -3344,10 +3374,11 @@ if (typeof module !== 'undefined') module.exports = Core;
       if (!(+b.day >= 1)) return `<span style="color:var(--orange);font-weight:600">Falta o dia do vencimento</span>`;
       if (b.alert === false) return 'Aviso desligado nesta conta';
       const uid = uidOf(b), v = C.billVal(b, b.rec ? M0 : b.m);
-      const parts = [b.rec ? '' : C.mLabel(b.m, true), v > 0 ? C.brl(v) : '', S.by[uid] === 'ok' ? '<span style="color:var(--green-ui)">✓ no Calendário</span>' : S.by[uid] ? '<span style="color:var(--tint);font-weight:600">novo</span>' : ''].filter(Boolean);
+      const parts = [b.rec ? '' : C.mLabel(b.m, true), v > 0 ? C.brl(v) : '', S.by[uid] === 'ok' ? okTag(uid) : S.by[uid] ? '<span style="color:var(--tint);font-weight:600">novo</span>' : ''].filter(Boolean);
       return parts.join(' · ');
     };
-    const cardSub = S => st.settings.dueDay ? (S.by['card-due'] === 'ok' ? '<span style="color:var(--green-ui)">✓ no Calendário</span>' : S.by['card-due'] ? '<span style="color:var(--tint);font-weight:600">novo</span>' : 'todo mês') : '<span style="color:var(--orange);font-weight:600">Falta o dia do vencimento</span>';
+    const okTag = uid => `<span style="color:var(--green-ui)">✓ no Calendário</span> · <button class="link al-re" data-x2="re" data-uid="${esc(uid)}">não apareceu? enviar de novo</button>`;
+    const cardSub = S => st.settings.dueDay ? (S.by['card-due'] === 'ok' ? okTag('card-due') : S.by['card-due'] ? '<span style="color:var(--tint);font-weight:600">novo · todo dia ' + st.settings.dueDay + '</span>' : 'todo mês') : '<span style="color:var(--orange);font-weight:600">Falta o dia do vencimento</span>';
     const dayBox = (attr, v) => `<label class="al-day ${+v >= 1 ? '' : 'al-none'}"><select ${attr} aria-label="Dia do vencimento">${dayOptions(v, 'Dia?')}</select></label>`;
     const listHTML = S => `
       <div class="group">
@@ -3355,7 +3386,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         ${bills.map(b => `<div class="row al-row"><span class="av" style="background:#8A6A4B">${ic('house2')}</span><div class="main"><div class="t">${esc(b.name)}</div><div class="s" id="al-s-${b.id}">${subOf(b, S)}</div></div>${dayBox(`data-bday="${b.id}"`, +b.day >= 1 ? b.day : '')}</div>`).join('')}
         <button class="row ind" data-x2="new"><span class="av" style="background:var(--tint)">${ic('plus')}</span><div class="main"><div class="t" style="color:var(--tint)">Nova conta</div><div class="s">Condomínio, plano de saúde, telefone…</div></div>${ic('chevR', 'chev')}</button>
       </div>`;
-    const btnHTML = S => S.pend ? `<button class="btn block" data-x2="ics">${ic('cal')}Adicionar ao Calendário do iPhone${S.pend < S.total ? ` (${S.pend} ${S.pend === 1 ? 'novo' : 'novos'})` : ''}</button>
+    const btnHTML = S => S.pend ? `<button class="btn block" data-x2="ics">${ic('cal')}${S.pend < S.total ? `Adicionar ao Calendário (${S.pend} ${S.pend === 1 ? 'novo' : 'novos'})` : 'Adicionar ao Calendário do iPhone'}</button>
         ${navigator.share ? `<div style="height:8px"></div><button class="btn gray block" data-x2="share">${ic('download')}Compartilhar ou salvar o arquivo</button>` : ''}`
       : `<div class="banner ok-b">${ic('check')}Tudo já está no Calendário do iPhone.</div>`;
     const whenTxt = () => { const x = AL(); return `${x.days === 1 ? 'Na véspera' : x.days + ' dias antes'}, às ${x.hour}h${x.same ? `, e de novo no dia do vencimento` : ''}.`; };
@@ -3405,6 +3436,7 @@ if (typeof module !== 'undefined') module.exports = Core;
           const b = e.target.closest('[data-x2]'); if (!b) return;
           if (b.dataset.x2 === 'ics') { if (icsOpen()) { toast('Abra o arquivo e toque em Adicionar Todos'); refresh(); } }
           else if (b.dataset.x2 === 'share') icsShare().then(ok => { if (ok) refresh(); });
+          else if (b.dataset.x2 === 're') { delete icsSent()[b.dataset.uid]; save(); refresh(); toast('Toque em Adicionar ao Calendário para enviar de novo'); }
           else if (b.dataset.x2 === 'resend') { st.settings.icsSent = {}; st.settings.alertsSetup = st.settings.alertsSetup || C.isoDate(new Date()); save(); refresh(); toast('Na próxima vez, vão todos os vencimentos'); }
           else if (b.dataset.x2 === 'new') { close(); setTimeout(() => editBill(null, () => setTimeout(openAlerts, 350), todayISO().slice(0, 7)), 320); }
         });
@@ -4105,7 +4137,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   const dShort = iso => { const d = isoD(iso); return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }); };
   const dLong = iso => { const d = isoD(iso), t = todayISO(); if (iso === t) return 'Hoje'; if (iso === C.isoDate(new Date(Date.now() + 864e5))) return 'Amanhã'; return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }).replace('.', '').replace(/^./, x => x.toUpperCase()); };
   const EV_IC = { sal: ['briefcase', '#28A745'], shift: ['steth', '#7C5CF0'], extra: ['spark', '#FF9500'], card: ['card', '#2F6FDB'], bill: ['house2', '#8A6A4B'] };
-  const evAct = e => e.type === 'sal' ? 'data-act="sal-edit"' : e.type === 'shift' ? `data-act="shift-type-edit" data-arg="${e.ref}"` : e.type === 'extra' ? `data-act="extra-edit" data-arg="${e.ref}"` : e.type === 'bill' ? `data-act="bill-edit" data-arg="${e.ref}"` : 'data-act="goto" data-arg="fatura"';
+  const evAct = e => e.type === 'sal' ? 'data-act="sal-edit"' : e.type === 'shift' ? `data-act="shift-type-edit" data-arg="${e.ref}"` : e.type === 'extra' ? `data-act="extra-edit" data-arg="${e.ref}"` : e.type === 'bill' ? `data-act="bill-edit" data-arg="${e.ref}"` : 'data-act="card-pay"';
   function editCash() {
     const c = st.cash || {};
     openSheet({
@@ -4171,7 +4203,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       <div class="seg pnav">${[['all', 'Tudo'], ['in', 'Entradas'], ['out', 'Saídas']].map(([k, l]) => `<button class="${filt === k ? 'on' : ''}" data-act="cf-filter" data-arg="${k}">${l}</button>`).join('')}</div>
       ${list.length ? timelineHTML(list, filt === 'all') : `<div class="empty" style="margin-top:12px">Nada ${filt === 'in' ? 'a receber' : filt === 'out' ? 'a pagar' : 'previsto'} até o fim de ${C.mLabel(M)}.</div>`}
       ${f.items.some(e => e.noDate) ? `<p class="foot">Itens sem dia ficam no fim do mês. Toque neles para informar o dia${isMed() ? ' (nos plantões, é o “Dia do pagamento” de cada local)' : ''}.</p>` : ''}
-      <p class="foot">Entradas: ${isMed() ? 'fixo e plantões de cada local no dia em que caem' : 'salário no dia do pagamento'} e extras. Saídas: fatura no vencimento (dia ${st.settings.dueDay || 5}) e contas por fora. O VA não entra, porque fica no cartão de benefício.</p>`;
+      <p class="foot">Entradas: ${isMed() ? 'fixo e plantões de cada local no dia em que caem' : 'salário no dia do pagamento'} e extras. Saídas: ${+st.settings.cardPayDay >= 1 ? `fatura no dia em que você paga (dia ${st.settings.cardPayDay}; vence dia ${st.settings.dueDay || 5})` : `fatura no vencimento (dia ${st.settings.dueDay || 5})`} <button class="link" data-act="card-pay">mudar</button> e contas por fora. O VA não entra, porque fica no cartão de benefício.</p>`;
   };
   function cashCardHTML(M) {
     const t = todayISO(), f = C.cashflow(st, M, t);
@@ -4933,6 +4965,7 @@ if (typeof module !== 'undefined') module.exports = Core;
         <div class="field"><label>Limite total</label><input data-set="cardLimit" data-money="1" inputmode="decimal" value="${n2(S0.cardLimit || '')}" placeholder="0,00"></div>
         <div class="field"><label>Dia do fechamento</label><input data-set="closingDay" data-int="1" type="number" inputmode="numeric" min="1" max="31" value="${S0.closingDay}"></div>
         <div class="field"><label>Dia do vencimento</label><input data-set="dueDay" data-int="1" type="number" inputmode="numeric" min="1" max="31" value="${S0.dueDay}"></div>
+        <div class="field"><label>Pago a fatura</label><select data-set="cardPayDay" data-pay="1"><option value="" ${!(+S0.cardPayDay >= 1) ? 'selected' : ''}>No vencimento</option>${Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<option value="${d}" ${+S0.cardPayDay === d ? 'selected' : ''}>Antes, todo dia ${d}</option>`).join('')}</select></div>
       </div>
       <div class="section-h">Cartões (finais)</div>
       <div class="group">
@@ -4997,7 +5030,8 @@ if (typeof module !== 'undefined') module.exports = Core;
       const t = e.target;
       if (t.dataset.set) {
         const k = t.dataset.set;
-        if (t.dataset.money) { const v = C.parseMoney(t.value); S0()[k] = isNaN(v) ? 0 : C.r2(v); }
+        if (t.dataset.pay) { const v = parseInt(t.value); S0()[k] = v >= 1 && v <= 31 ? v : null; }
+        else if (t.dataset.money) { const v = C.parseMoney(t.value); S0()[k] = isNaN(v) ? 0 : C.r2(v); }
         else if (t.dataset.int) { const v = parseInt(t.value); if (v >= 1 && v <= 31) S0()[k] = v; else t.value = S0()[k]; }
         else S0()[k] = t.value.trim();
         save(); return;
@@ -5122,6 +5156,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       case 'bill-add': editBill(null); break;
       case 'bill-edit': if (e.target.closest('[data-act="bill-paid"]')) break; editBill(arg); break;
       case 'alerts': openAlerts(); break;
+      case 'card-pay': editCardPay(); break;
       case 'alerts-nudge-off': st.settings.alertsNudge = false; commit(); break;
       case 'due-paid': {
         const [bid, bm] = String(arg).split('|'); const b = st.bills.find(x => x.id === bid);
